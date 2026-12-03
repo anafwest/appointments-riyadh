@@ -666,6 +666,39 @@
             color: var(--green-700);
             font-weight: 600;
         }
+
+        /* Local director controls: leave the rest of the page layout unchanged. */
+        .director-icon { width: 18px; height: 18px; flex: 0 0 18px; }
+        .director-row-btn {
+            display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+            min-height: 38px; padding: 7px 11px; border: 1px solid var(--line);
+            background: #fff; color: var(--green-700); font: inherit; font-size: 0.82rem;
+            line-height: 1.5; white-space: nowrap;
+        }
+        .director-row-btn.has-opinion { background: #edf6f1; border-color: #81ad98; }
+        .role-director .appt-actions { gap: 8px; max-width: 100%; }
+        #opinion-overlay .statement-card { width: 640px; max-height: 90vh; overflow-y: auto; background: var(--card); box-shadow: 0 18px 60px rgba(0, 0, 0, 0.18); }
+        #opinion-overlay .op-label { display: block; margin: 14px 0 8px; font-size: 0.9rem; font-weight: 600; }
+        #op-text { width: 100%; min-height: 150px; resize: vertical; line-height: 1.9; }
+        #opinion-overlay .op-decisions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+        #opinion-overlay .op-decision {
+            display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+            min-height: 46px; padding: 10px 8px; border-radius: 8px;
+            border: 1px solid #b5cec0; background: #f4f8f5; color: var(--green-700);
+            font: inherit; font-size: 0.85rem; font-weight: 600; line-height: 1.6; cursor: pointer;
+        }
+        #opinion-overlay .op-decision:hover { background: #e5f1e9; border-color: #006a46; }
+        #opinion-overlay .op-primary { background: #006a46; border-color: #006a46; color: #fff; }
+        #opinion-overlay .op-primary:hover { background: #005438; }
+        #opinion-overlay .op-hint { margin: 10px 0 0; color: var(--muted); font-size: 0.78rem; line-height: 1.8; }
+        #opinion-overlay .actions { flex-wrap: wrap; padding-top: 14px; border-top: 1px solid var(--line); }
+        .director-row-btn:focus-visible, #opinion-overlay button:focus-visible { outline: 2px solid #006a46; outline-offset: 3px; }
+        @media (max-width: 560px) {
+            #opinion-overlay { padding: 12px; }
+            #opinion-overlay .statement-card { padding: 18px; }
+            #opinion-overlay .op-decisions { grid-template-columns: 1fr; }
+            .role-director .appt-actions { width: 100%; margin-inline-start: 0; }
+        }
     </style>
     <style id="template-theme">
         #template-overlay {
@@ -1139,13 +1172,20 @@
             </div>
         </div>
 
-        <div id="opinion-overlay">
+        <div id="opinion-overlay" role="dialog" aria-modal="true" aria-labelledby="op-title">
             <div class="statement-card">
-                <h3>رأي المدير العام</h3>
+                <h3 id="op-title">رأي المدير العام</h3>
+                <label class="op-label" for="op-text">الرأي والتوجيه</label>
                 <textarea id="op-text" placeholder="اكتب رأي المدير العام هنا..."></textarea>
+                <div class="op-decisions" role="group" aria-label="حفظ الرأي واختيار الإجراء">
+                    <button type="button" class="op-decision op-primary" onclick="saveOpinion('sign')"><svg class="director-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m15 3 6 6-10 10-7 1 1-7zM13 5l6 6M3 23h18"/></svg><span>توقيع وحفظ</span></button>
+                    <button type="button" class="op-decision" onclick="saveOpinion('return')"><svg class="director-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m9 4-6 6 6 6M3 10h11a7 7 0 0 1 7 7v3"/></svg><span>حفظ وإعادة الإفادة</span></button>
+                    <button type="button" class="op-decision" onclick="saveOpinion('discuss')"><svg class="director-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 11a8 8 0 0 1-8 8H7l-5 3 2-6a8 8 0 1 1 17-5Z"/><path d="M8 10h8M8 14h5"/></svg><span>حفظ ومناقشة</span></button>
+                </div>
+                <p class="op-hint">إعادة الإفادة والمناقشة تعيدان الموعد للإدارة المختصة تحت الإجراء.</p>
                 <div class="actions">
+                    <button type="button" class="btn-ghost" id="op-unsign" onclick="cancelOpinionSignature()" hidden>إلغاء التوقيع</button>
                     <button type="button" class="btn-ghost" onclick="closeOpinion()">إغلاق</button>
-                    <button type="button" class="action-btn" onclick="saveOpinion()">💾 حفظ الرأي</button>
                 </div>
             </div>
         </div>
@@ -2324,11 +2364,14 @@
         let opEditingId = null;
 
         function openOpinion(id) {
+            if (!currentUser || currentUser.role !== 'director') return;
             const a = appointments.find(x => x.id === id);
             if (!a) return;
             opEditingId = id;
             document.getElementById('op-text').value = a.directorOpinion || '';
+            document.getElementById('op-unsign').hidden = !a.signed;
             document.getElementById('opinion-overlay').style.display = 'flex';
+            document.getElementById('op-text').focus();
         }
 
         function closeOpinion() {
@@ -2415,17 +2458,67 @@
                 : 'تم إرسال الإيضاح وإعادة الطلب للإدارة — تحت الإجراء');
         }
 
-        function saveOpinion() {
-            if (opEditingId == null) return;
-            const idx = appointments.findIndex(x => x.id === opEditingId);
-            if (idx !== -1) {
-                appointments[idx].directorOpinion = document.getElementById('op-text').value.trim();
-                appointments[idx].directorOpinionBy = currentUser ? currentUser.name : '';
-                appointments[idx].directorOpinionAt = new Date().toISOString();
-                saveAppointments(appointments);
+        function saveOpinion(action) {
+            if (!currentUser || currentUser.role !== 'director' || opEditingId == null) return;
+            if (!['sign', 'return', 'discuss'].includes(action)) return;
+            const a = appointments.find(x => x.id === opEditingId);
+            if (!a) return;
+            const text = document.getElementById('op-text').value.trim();
+            if (!text) {
+                alert('يرجى كتابة رأي المدير العام قبل اختيار الإجراء.');
+                document.getElementById('op-text').focus();
+                return;
             }
+            if (action === 'sign' && !META.directorSignature) {
+                if (confirm('لا يوجد توقيع محفوظ. هل تريد إنشاء توقيعك الآن؟ سيبقى الرأي مفتوحاً حتى تختار توقيع وحفظ.')) openSignature();
+                return;
+            }
+            if (action === 'return' && !confirm('حفظ الرأي وإعادة الموعد للإدارة المختصة لاستكمال الإفادة؟')) return;
+            if (action === 'discuss' && !confirm('حفظ الرأي وإعادة الموعد للإدارة المختصة للمناقشة تحت الإجراء؟')) return;
+
+            const now = new Date().toISOString();
+            a.directorOpinion = text;
+            a.directorOpinionBy = currentUser.name;
+            a.directorOpinionAt = now;
+            if (action === 'sign') {
+                a.signed = true;
+                a.signedBy = currentUser.name;
+                a.signedAt = now;
+                a.completed = true;
+                a.forDiscussion = false;
+                delete a.discussionBy;
+                delete a.discussionAt;
+            } else if (action === 'return' || action === 'discuss') {
+                a.signed = false;
+                delete a.signedBy;
+                delete a.signedAt;
+                a.statementSent = false;
+                a.completed = false;
+                a.status = '';
+                a.forDiscussion = action === 'discuss';
+                if (action === 'discuss') {
+                    a.discussionBy = currentUser.name;
+                    a.discussionAt = now;
+                } else {
+                    delete a.discussionBy;
+                    delete a.discussionAt;
+                    a.returnedBy = currentUser.name;
+                    a.returnedAt = now;
+                }
+            }
+            saveAppointments(appointments);
             closeOpinion();
             render();
+            if (action === 'sign') waNotify('done', a);
+            if (action === 'discuss') waNotify('referral', a);
+        }
+
+        function cancelOpinionSignature() {
+            if (!currentUser || currentUser.role !== 'director' || opEditingId == null) return;
+            const a = appointments.find(x => x.id === opEditingId);
+            if (!a || !a.signed) return;
+            signAppointment(a.id);
+            document.getElementById('op-unsign').hidden = !a.signed;
         }
 
         let filesEditingId = null;
@@ -2849,6 +2942,11 @@
             return chips.length ? chips.join('') : '<span class="chip chip-mut">جديد</span>';
         }
 
+        function directorActionIcon(name) {
+            const icons = {"document": "<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\"/><path d=\"M14 2v6h6M8 13h8M8 17h6\"/>", "opinion": "<path d=\"M12 20H4V4h11M16 3l5 5-9 9-6 1 1-6zM14 5l5 5\"/>", "attachment": "<path d=\"m21 11-9 9a6 6 0 0 1-8-8L14 2a4 4 0 0 1 6 6L10 18a2 2 0 0 1-3-3l9-9\"/>", "sign": "<path d=\"m15 3 6 6-10 10-7 1 1-7zM13 5l6 6M3 23h18\"/>", "return": "<path d=\"m9 4-6 6 6 6M3 10h11a7 7 0 0 1 7 7v3\"/>", "discussion": "<path d=\"M21 11a8 8 0 0 1-8 8H7l-5 3 2-6a8 8 0 1 1 17-5Z\"/><path d=\"M8 10h8M8 14h5\"/>"};
+            return `<svg class="director-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${icons[name] || ""}</svg>`;
+        }
+
         function actionButtons(a) {
             if (currentUser && currentUser.role === 'dept') {
                 let deptBtns = '';
@@ -2859,19 +2957,10 @@
                 return deptBtns;
             }
             if (currentUser && currentUser.role === 'director') {
-                let btns = `<button class="row-btn" title="نموذج" onclick="openTemplate(${a.id})">📄</button>`;
-                btns += `<button class="row-btn" title="رأي المدير العام" onclick="openOpinion(${a.id})" style="${a.directorOpinion ? 'background:#e7f1ff;border-color:#3b82f6;' : ''}">📝</button>`;
-                btns += `<button class="row-btn" title="عرض المرفقات" onclick="openFiles(${a.id})">📎${(a.files && a.files.length) ? a.files.length : ''}</button>`;
-                if (a.signed) {
-                    btns += `<button class="row-btn" title="موقّع (اضغط لإلغاء التوقيع)" onclick="signAppointment(${a.id})" style="background:#e6f4ea;border-color:#1e7e34;">✅</button>`;
-                    btns += `<button class="row-btn" title="تحرير الإفادة" onclick="openStatement(${a.id})">✍️</button>`;
-                    btns += `<button class="row-btn" title="إعادة الإفادة (تعود للإدارة تحت الإجراء)" onclick="returnToStatement(${a.id})">↩️</button>`;
-                    btns += `<button class="row-btn" title="${a.forDiscussion ? 'إلغاء المناقشة' : 'للمناقشة (تعود للإدارة تحت الإجراء)'}" onclick="toggleDiscussion(${a.id})" style="${a.forDiscussion ? 'background:#fff3cd;border-color:#f0ad4e;' : ''}">💬</button>`;
-                } else if (a.directorOpinion) {
-                    btns += `<button class="row-btn" title="توقيع المدير العام" onclick="signAppointment(${a.id})">✍️</button>`;
-                    btns += `<button class="row-btn" title="إعادة الإفادة (تعود للإدارة تحت الإجراء)" onclick="returnToStatement(${a.id})">↩️</button>`;
-                    btns += `<button class="row-btn" title="للمناقشة (تعود للإدارة تحت الإجراء)" onclick="toggleDiscussion(${a.id})">💬</button>`;
-                }
+                let btns = `<button type="button" class="row-btn director-row-btn" onclick="openTemplate(${a.id})">${directorActionIcon('document')}<span>النموذج</span></button>`;
+                btns += `<button type="button" class="row-btn director-row-btn ${a.directorOpinion ? 'has-opinion' : ''}" onclick="openOpinion(${a.id})">${directorActionIcon('opinion')}<span>رأي المدير العام</span></button>`;
+                btns += `<button type="button" class="row-btn director-row-btn" onclick="openFiles(${a.id})">${directorActionIcon('attachment')}<span>المرفقات${a.files && a.files.length ? ' (' + a.files.length + ')' : ''}</span></button>`;
+                if (a.signed) btns += `<button type="button" class="row-btn director-row-btn" onclick="openStatement(${a.id})">${directorActionIcon('opinion')}<span>تحرير الإفادة</span></button>`;
                 return btns;
             }
             if (currentUser && currentUser.role === 'admin') {

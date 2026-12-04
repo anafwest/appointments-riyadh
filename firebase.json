@@ -7,15 +7,23 @@
       "**/.*",
       "**/node_modules/**",
       ".github/**",
-      "monitor/**"
+      "monitor/**",
+      "firestore.rules",
+      "docs/**"
     ],
     "headers": [
       {
         "source": "**/*.@(html|json)",
         "headers": [
-          { "key": "Cache-Control", "value": "no-cache, must-revalidate" }
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, must-revalidate"
+          }
         ]
       }
     ]
+  },
+  "firestore": {
+    "rules": "firestore.rules"
   }
 }

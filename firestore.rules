@@ -1,0 +1,22 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Initial recovery account only. Do not replace with `request.auth != null`:
+    // any self-registered Firebase account could then access the entire shared document.
+    function isRecoveryAdministrator() {
+      return request.auth != null
+        && request.auth.uid == 'z5zQ6Fs4bBQMyhktGXqQdFqVJMz1';
+    }
+    match /appointments/main {
+      allow get: if isRecoveryAdministrator();
+      allow create, update: if isRecoveryAdministrator()
+        && request.resource.data.db is map
+        && request.resource.data.db.appointments is list
+        && request.resource.data.db.rev is int;
+      allow delete: if false;
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

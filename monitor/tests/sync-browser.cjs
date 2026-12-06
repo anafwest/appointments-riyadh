@@ -37,13 +37,14 @@ const seed = count => ({ appointments: rows(count), rev: 9, users: [], departmen
       return true;
     });
     await context.addInitScript(() => {
-      window.fakeFirebase = { reject: true, commits: 0 };
+      window.fakeFirebase = { reject: true, commits: 0, legacyReads: 0 };
       window.__FS = {
         docRef: {}, dbFirestore: {},
+        async getDoc() { window.fakeFirebase.legacyReads++; return this.getDocFromServer(); },
         async getDocFromServer() {
           if (!navigator.onLine) throw Object.assign(new Error('offline'), { code: 'unavailable' });
           const db = await window.__mockRead();
-          return { exists: () => true, data: () => ({ db }) };
+          return { metadata: { fromCache: false, hasPendingWrites: false }, exists: () => true, data: () => ({ db }) };
         },
         onSnapshot(ref, options, next) { window.fakeFirebase.notify = next; window.__mockSubscribe(); return () => {}; },
         async runTransaction(ref, work) {
@@ -63,6 +64,7 @@ const seed = count => ({ appointments: rows(count), rev: 9, users: [], departmen
     await page.goto('https://appointments.test/');
     await page.locator('#login-user').fill('M2'); await page.locator('#login-pass').fill('123');
     await page.locator('#login-fields button').click(); await page.locator('#login-overlay').waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => window.fakeFirebase.legacyReads > 0);
     return page;
   }
   async function importRow(page, id, name) {

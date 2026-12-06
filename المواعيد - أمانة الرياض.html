@@ -1532,17 +1532,26 @@
         }
 
         async function ghGetDb(needFull) {
-            if (window.__FS && window.__FS.getDocFromServer) {
+            const FS = window.__FS;
+            // Restore the original Firebase getDoc read path (server with SDK cache fallback).
+            // Keep an explicit distinction between cached and server-confirmed snapshots.
+            const read = FS && (FS.getDoc || FS.getDocFromServer);
+            if (read) {
                 try {
-                    const snap = await withTimeout(window.__FS.getDocFromServer(window.__FS.docRef), 8000);
+                    const snap = await withTimeout(read.call(FS, FS.docRef), 8000);
                     if (snap.exists()) {
                         const data = snap.data();
                         const db2 = data.db || data;
                         if (db2 && typeof db2 === 'object' && Array.isArray(db2.appointments)) {
-                            fsState = 'up';
                             const result = normalizeDb(db2);
-                            lastReadCheck = { ok: true, at: new Date().toISOString() };
-                            authoritativeReads.add(result);
+                            const cached = snap.metadata && (snap.metadata.fromCache || snap.metadata.hasPendingWrites);
+                            if (!cached) {
+                                fsState = 'up';
+                                lastReadCheck = { ok: true, at: new Date().toISOString() };
+                                authoritativeReads.add(result);
+                            } else {
+                                serverSnapshotFresh = false;
+                            }
                             return result;
                         }
                     }
@@ -1672,7 +1681,7 @@
         function syncDiagnosticReport() {
             // Deliberately exclude request IDs, names, credentials, signatures and server payloads.
             return {
-                version: 1, generatedAt: new Date().toISOString(), projectId: 'anafwest-appointments',
+                version: 1, generatedAt: new Date().toISOString(), projectId: 'anafwest-appointments', syncMode: 'legacy-firebase',
                 online: navigator.onLine !== false, sdkLoaded: !!window.__FS,
                 snapshot: { fresh: snapshotIsFresh(), revision: confirmedRevision, verifiedAt: lastConfirmedAt === null ? null : new Date(lastConfirmedAt).toISOString(), scopedCount: sharedRowsForRole() === null ? null : sharedRowsForRole().length },
                 local: localRequestSummary(), read: lastReadCheck, write: lastWriteCheck,
@@ -2032,6 +2041,28 @@
             if (batch.wa !== null) db.wa = batch.wa;
         }
 
+        async function ghPutDb(batch, message) {
+            const FS = window.__FS;
+            if (!FS || !FS.runTransaction) throw Object.assign(new Error('Firebase unavailable'), { code: 'sdk-unavailable' });
+            // The old synchronizer used ghPutDb for direct Firebase persistence.
+            // Re-read and merge atomically, never setDoc over a static/cached database.
+            return FS.runTransaction(FS.dbFirestore, async function (tx) {
+                const snap = await tx.get(FS.docRef);
+                const data = snap.exists() ? snap.data() : null;
+                const raw = data ? (data.db || data) : batch.seed;
+                if (!raw || !Array.isArray(raw.appointments)) throw Object.assign(new Error('Invalid server database'), { code: 'invalid-argument' });
+                const server = normalizeDb(JSON.parse(JSON.stringify(raw)));
+                applyLocalTo(server, batch);
+                server.rev = (Number(server.rev) || 0) + 1;
+                const payload = { db: server, updatedAt: Date.now(), message: message || 'تحديث بيانات المواعيد' };
+                if (new TextEncoder().encode(JSON.stringify(payload)).length > 950000) {
+                    throw Object.assign(new Error('Firestore document size limit'), { code: 'document-too-large' });
+                }
+                tx.set(FS.docRef, payload);
+                return server;
+            });
+        }
+
         async function doSync() {
             if (!hasPendingChanges()) return;
             if (syncing) { syncAgain = true; return; }
@@ -2045,28 +2076,13 @@
                 const FS = window.__FS;
                 if (!FS || !FS.runTransaction) throw Object.assign(new Error('Firebase unavailable'), { code: 'sdk-unavailable' });
                 if (navigator.onLine === false) throw Object.assign(new Error('offline'), { code: 'unavailable' });
-                // No setDoc fallback: overwriting a stale static snapshot loses other users' appointments.
                 // A timeout cannot cancel a Firestore transaction. Keep it in flight rather than
                 // starting an overlapping retry that could later overwrite newer local edits.
                 slowTimer = setTimeout(function () {
                     setSyncStatus('error', { code: 'deadline-exceeded' });
                 }, 15000);
-                const committed = await FS.runTransaction(FS.dbFirestore, async function (tx) {
-                    const snap = await tx.get(FS.docRef);
-                    const data = snap.exists() ? snap.data() : null;
-                    const raw = data ? (data.db || data) : batch.seed;
-                    if (!raw || !Array.isArray(raw.appointments)) throw Object.assign(new Error('Invalid server database'), { code: 'invalid-argument' });
-                    const server = normalizeDb(JSON.parse(JSON.stringify(raw)));
-                    applyLocalTo(server, batch);
-                    server.rev = (Number(server.rev) || 0) + 1;
-                    const payload = { db: server, updatedAt: Date.now(), message: 'تحديث بيانات المواعيد' };
-                    if (new TextEncoder().encode(JSON.stringify(payload)).length > 950000) {
-                        throw Object.assign(new Error('Firestore document size limit'), { code: 'document-too-large' });
-                    }
-                    tx.set(FS.docRef, payload);
-                    return server;
-                });
-                // A resolved transaction is the only acknowledgement of a server write.
+                const committed = await ghPutDb(batch, 'تحديث بيانات المواعيد');
+                // Only the resolved server write acknowledges this captured batch.
                 adoptDb(committed, batch);
                 fsState = 'up'; lastSyncError = null; retryAttempt = 0; succeeded = true;
                 lastWriteCheck = { ok: true, at: new Date().toISOString() };

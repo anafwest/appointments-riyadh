@@ -19,7 +19,7 @@ function memoryStorage(initial = {}) {
 function setup(options = {}) {
   const storage = options.storage || memoryStorage();
   const timers = new Map(); let timerId = 0;
-  const elements = Object.fromEntries(['sync-status', 'sync-message', 'settings-overlay', 'login-overlay', 'stats-grid', 'sync-diagnostic-output', 'sync-diagnostic-details'].map(id => [id, { style: {}, dataset: {}, hidden: true, textContent: '' }]));
+  const elements = Object.fromEntries(['sync-status', 'sync-message', 'settings-overlay', 'login-overlay', 'stats-grid', 'sync-diagnostic-output', 'sync-diagnostic-details', 'sync-merge-conflicts', 'sync-merge-conflicts-output'].map(id => [id, { style: {}, dataset: {}, hidden: true, textContent: '' }]));
   const context = {
     localStorage: storage, sessionStorage: memoryStorage(), TextEncoder,
     document: { hidden: false, getElementById: id => elements[id] },
@@ -484,4 +484,179 @@ test('legacy write boundary fails safely without transactions rather than overwr
   assert.equal(blindWrites, 0); assert.equal(s.journal().pending.length, 1);
   assert.equal(s.run('syncDiagnosticReport().write.ok'), false);
   assert.equal(s.run('syncDiagnosticReport().write.code'), 'sdk-unavailable');
+});
+
+function backupInput(...values) {
+  return { value: 'backup.json', files: values.map(value => ({ size: 100, text: async () => JSON.stringify(value) })) };
+}
+function mergeSetup() {
+  const messages = [];
+  const s = setup({ context: { currentUser: { role: 'admin' }, alert: message => messages.push(message), confirm: () => true } });
+  return { ...s, messages };
+}
+test('multi-file merge unions IDs, archives differing versions, and never overwrites current or credentials', async () => {
+  const s = mergeSetup(); s.setRows([{ id: 1, name: 'original', statement: 'local' }]);
+  s.context.USERS = [{ user: 'unchanged', pass: 'synthetic-only' }];
+  s.context.input = backupInput(
+    { appointments: [{ id: '1', name: 'original', statement: 'colleague' }, { id: 2, name: 'new two' }], users: [{ user: 'not-imported' }] },
+    [{ id: '2', name: 'new two' }, { id: 3, name: 'new three' }]
+  );
+  await s.run('importLocalBackup(input)');
+  assert.deepEqual(s.state().appointments.map(a => a.id), [1, 2, 3]);
+  assert.equal(s.state().appointments[0].statement, 'local');
+  assert.equal(s.run('storedMergeConflicts().length'), 1);
+  assert.equal(s.run('storedMergeConflicts()[0].incoming.statement'), 'colleague');
+  assert.equal(s.run('USERS[0].user'), 'unchanged');
+  const before = JSON.parse(s.storage.getItem('appointments_before_merge_v1'));
+  assert.deepEqual(before.appointments, [{ id: 1, name: 'original', statement: 'local' }]);
+  assert.equal(s.journal().pending.length, 2);
+  const b = setup({ storage: s.storage }); b.run('restoreLocalState()');
+  assert.equal(b.state().appointments.length, 3); assert.equal(b.run('storedMergeConflicts().length'), 1);
+});
+test('repeat imports deduplicate both rows and archived conflicts across sessions', async () => {
+  const s = mergeSetup(); s.setRows([{ id: 1, name: 'local' }]);
+  s.context.input = backupInput([{ id: 1, name: 'incoming' }, { id: 2, name: 'new' }]);
+  await s.run('importLocalBackup(input)'); await s.run('importLocalBackup(input)');
+  assert.equal(s.state().appointments.length, 2); assert.equal(s.run('storedMergeConflicts().length'), 1);
+  const b = setup({ storage: s.storage }); b.run('restoreLocalState()');
+  b.context.value = { appointments: [{ id: 1, name: 'incoming' }, { id: 2, name: 'new' }] };
+  assert.equal(b.run('planBackupMerge(value).conflicts.length'), 0);
+  assert.equal(b.run('planBackupMerge(value).additions.length'), 0);
+});
+test('conflict-only merge preserves current without scheduling a server write', async () => {
+  const s = mergeSetup(); s.setRows([{ id: 1, name: 'local' }]);
+  s.context.input = backupInput([{ id: 1, name: 'incoming' }]);
+  await s.run('importLocalBackup(input)');
+  assert.equal(s.state().appointments[0].name, 'local'); assert.equal(s.run('storedMergeConflicts().length'), 1);
+  assert.equal(s.run('hasPendingChanges()'), false);
+  assert.equal(s.storage.getItem('appointments_sync_v1'), null);
+  assert.match(s.elements['sync-merge-conflicts-output'].textContent, /incoming/);
+  assert.equal(s.elements['sync-merge-conflicts'].hidden, false);
+});
+test('property order and numeric-string ID differences are not treated as conflicts', () => {
+  const s = setup(); s.setRows([{ id: 1, name: 'same', nested: { a: 1, b: 2 }, files: [] }]);
+  s.context.backup = [{ nested: { b: 2, a: 1 }, files: [], name: 'same', id: '1' }];
+  assert.equal(s.run('planBackupMerge(backup).conflicts.length'), 0);
+  assert.equal(s.run('planBackupMerge(backup).skipped'), 1);
+});
+test('different IDs are never collapsed based only on a shared name', () => {
+  const s = setup(); s.setRows([{ id: 1, name: 'same person' }]);
+  s.context.backup = [{ id: 2, name: 'same person' }];
+  assert.equal(s.run('planBackupMerge(backup).additions.length'), 1);
+});
+test('conflicting copies inside one input archive all variants while adding only one request', async () => {
+  const s = mergeSetup(); s.setRows([]);
+  s.context.input = backupInput([{ id: 1, name: 'first' }, { id: '1', name: 'second' }, { id: 1, name: 'third' }, { id: 1, name: 'second' }]);
+  await s.run('importLocalBackup(input)');
+  assert.equal(s.state().appointments.length, 1); assert.equal(s.state().appointments[0].name, 'first');
+  assert.equal(s.run('storedMergeConflicts().length'), 2);
+});
+test('invalid later file and canceled preview change neither rows nor archives or premerge backup', async () => {
+  for (const canceled of [true, false]) {
+    const s = mergeSetup(); s.setRows([{ id: 1, name: 'local' }]);
+    s.context.confirm = () => !canceled;
+    s.context.input = backupInput([{ id: 1, name: 'incoming' }, { id: 2, name: 'new' }], canceled ? [] : [{ id: 3 }]);
+    await s.run('importLocalBackup(input)');
+    assert.equal(s.state().appointments.length, 1); assert.equal(s.run('storedMergeConflicts().length'), 0);
+    assert.equal(s.storage.getItem('appointments_before_merge_v1'), null);
+    assert.equal(s.storage.getItem('appointments_sync_v1'), null);
+  }
+});
+test('storage failure before merge or during archive creation never mutates live appointments', async () => {
+  for (const failure of ['appointments_before_merge_v1', 'appointments_merge_conflict_v1:']) {
+    const s = mergeSetup(); s.setRows([{ id: 1, name: 'local' }]);
+    const write = s.storage.setItem;
+    s.storage.setItem = (key, value) => { if (key.startsWith(failure)) throw new Error('quota'); write(key, value); };
+    s.context.input = backupInput([{ id: 1, name: 'incoming' }, { id: 2, name: 'new' }]);
+    await s.run('importLocalBackup(input)');
+    assert.equal(s.state().appointments.length, 1); assert.equal(s.state().appointments[0].name, 'local');
+    assert.equal(s.storage.getItem('appointments_sync_v1'), null);
+    assert.match(s.messages.at(-1), /تعذّر إكمال الدمج/);
+  }
+});
+test('export includes archived variants, and import on another device preserves them idempotently', async () => {
+  const a = mergeSetup(); a.setRows([{ id: 1, name: 'local' }]);
+  a.context.input = backupInput([{ id: 1, name: 'colleague' }, { id: 2, name: 'new' }]);
+  await a.run('importLocalBackup(input)');
+  const source = section('        function localBackupPayload()', '        function downloadLocalBackup()');
+  vm.runInContext(source, a.context);
+  const payload = JSON.parse(a.run('JSON.stringify(localBackupPayload())'));
+  assert.equal(payload.mergeConflicts.length, 1); assert.equal(payload.users, undefined);
+  const b = mergeSetup(); b.setRows([]); b.context.input = backupInput(payload);
+  await b.run('importLocalBackup(input)'); await b.run('importLocalBackup(input)');
+  assert.equal(b.state().appointments.length, 2); assert.equal(b.run('storedMergeConflicts().length'), 1);
+});
+test('malformed imported or local archives fail closed instead of silently dropping versions', async () => {
+  for (const corruptLocal of [false, true]) {
+    const s = mergeSetup(); s.setRows([{ id: 1, name: 'local' }]);
+    if (corruptLocal) s.storage.setItem('appointments_merge_conflict_v1:broken', '{bad');
+    s.context.input = backupInput({ appointments: [{ id: 2, name: 'new' }], mergeConflicts: corruptLocal ? [] : [{ base: { id: 1, name: 'a' }, incoming: { id: 2, name: 'b' } }] });
+    await s.run('importLocalBackup(input)');
+    assert.equal(s.state().appointments.length, 1); assert.equal(s.storage.getItem('appointments_before_merge_v1'), null);
+  }
+});
+test('record edits while files load are preserved as current and archived against incoming', async () => {
+  const s = mergeSetup(); s.setRows([{ id: 1, name: 'before' }]);
+  s.context.input = { value: '', files: [{ size: 20, async text() {
+    s.setRows([{ id: 1, name: 'edited while reading' }]);
+    return JSON.stringify([{ id: 1, name: 'incoming' }]);
+  } }] };
+  await s.run('importLocalBackup(input)');
+  assert.equal(s.state().appointments[0].name, 'edited while reading');
+  assert.equal(s.run('storedMergeConflicts()[0].base.name'), 'edited while reading');
+});
+
+test('explicit conflict resolution archives displaced record, preserves role data and queues only chosen record', () => {
+  const s = mergeSetup(); s.setRows([{ id: 1, name: 'current edited' }, { id: 2, name: 'other' }]);
+  s.context.entry = { base: { id: 1, name: 'older base' }, incoming: { id: 1, name: 'chosen incoming' } };
+  s.context.expected = { id: 1, name: 'current edited' };
+  s.run('resolveMergeConflict(entry, expected)');
+  assert.equal(s.state().appointments[0].name, 'chosen incoming');
+  assert.equal(s.state().appointments[1].name, 'other');
+  assert.equal(s.run('storedMergeConflicts()[0].base.name'), 'current edited');
+  assert.deepEqual(s.journal().pending.map(a => a.id), [1]);
+});
+test('resolution never overwrites a changed, deleted, unauthorized or canceled record', () => {
+  for (const mode of ['changed', 'deleted', 'unauthorized', 'canceled', 'quota']) {
+    const s = mergeSetup(); s.setRows([{ id: 1, name: 'current' }]);
+    s.context.entry = { base: { id: 1, name: 'base' }, incoming: { id: 1, name: 'incoming' } };
+    s.context.expected = { id: 1, name: mode === 'changed' ? 'stale' : 'current' };
+    if (mode === 'deleted') s.run('dirtyDeletes.add(1)');
+    if (mode === 'unauthorized') s.context.currentUser = { role: 'dept' };
+    if (mode === 'canceled') s.context.confirm = () => false;
+    if (mode === 'quota') s.storage.setItem = () => { throw new Error('full'); };
+    s.run('resolveMergeConflict(entry, expected)');
+    assert.equal(s.state().appointments[0].name, 'current');
+    assert.equal(s.storage.getItem('appointments_sync_v1'), null);
+  }
+});
+
+test('existing same-ID duplicates are consolidated with original full list backed up and variants archived', async () => {
+  const s = mergeSetup(); s.setRows([{ id: 1, name: 'first' }, { id: '1', name: 'second' }, { id: 1, name: 'first' }, { id: 2, name: 'unique' }]);
+  s.context.input = backupInput([]);
+  await s.run('importLocalBackup(input)');
+  assert.equal(s.state().appointments.length, 2);
+  assert.deepEqual(s.state().appointments.map(a => a.id), [1, 2]);
+  assert.equal(s.state().appointments[0].name, 'first');
+  assert.equal(s.run('storedMergeConflicts().length'), 1);
+  assert.equal(JSON.parse(s.storage.getItem('appointments_before_merge_v1')).appointments.length, 4);
+});
+test('identical existing duplicates consolidate even if there are no new records or variants', async () => {
+  const s = mergeSetup(); s.setRows([{ id: 1, name: 'same' }, { id: '1', name: 'same' }]);
+  s.context.input = backupInput([{ id: 1, name: 'same' }]);
+  await s.run('importLocalBackup(input)');
+  assert.equal(s.state().appointments.length, 1); assert.equal(s.run('storedMergeConflicts().length'), 0);
+  assert.equal(JSON.parse(s.storage.getItem('appointments_before_merge_v1')).appointments.length, 2);
+});
+
+test('one-click local merge includes older backup variants without ever reading user/password storage', async () => {
+  const s = mergeSetup(); s.setRows([{ id: 1, name: 'current' }]);
+  s.storage.setItem('appointments_data', JSON.stringify([{ id: 1, name: 'older' }, { id: 2, name: 'missing two' }]));
+  s.storage.setItem('appointments_backup', JSON.stringify({ appointments: [{ id: 1, name: 'other old' }, { id: 3, name: 'missing three' }] }));
+  s.storage.setItem('app_users', JSON.stringify([{ user: 'not imported', pass: 'synthetic-only' }]));
+  await s.run('mergeLocalDeviceCopies()');
+  assert.deepEqual(s.state().appointments.map(row => row.id), [1, 2, 3]);
+  assert.equal(s.state().appointments[0].name, 'current');
+  assert.equal(s.run('storedMergeConflicts().length'), 2);
+  assert.deepEqual(s.context.USERS, []);
 });

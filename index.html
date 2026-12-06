@@ -1016,13 +1016,24 @@
         <button type="button" class="btn-ghost" onclick="retrySyncNow()">إعادة المحاولة الآن</button>
         <button type="button" class="btn-ghost" onclick="downloadLocalBackup()">تنزيل نسخة احتياطية</button>
         <button type="button" class="btn-ghost sync-import-btn" onclick="document.getElementById('sync-backup-input').click()">دمج نسخة احتياطية</button>
+        <!-- merge-review:start -->
+        <button type="button" class="btn-ghost sync-import-btn" onclick="mergeLocalDeviceCopies()">دمج نسخ هذا الجهاز</button>
+        <button type="button" class="btn-ghost sync-import-btn" onclick="downloadBeforeMergeBackup()">تنزيل نسخة ما قبل الدمج</button>
+        <button type="button" class="btn-ghost sync-import-btn" onclick="showMergeConflicts()">مراجعة اختلافات الدمج</button>
+        <details id="sync-merge-conflicts" class="sync-import-btn" hidden>
+            <summary>نسخ مختلفة محفوظة — لم تستبدل الطلبات الحالية</summary>
+            <p>هذه نسخ للمراجعة وليست طلبات مكررة في القائمة. تصدير النسخة الاحتياطية يشملها. لا تعتمد نسخة مختلفة قبل مراجعة الطرفين.</p>
+            <div id="sync-merge-conflict-actions"></div>
+            <pre id="sync-merge-conflicts-output" dir="ltr" style="max-height:320px;overflow:auto;white-space:pre-wrap"></pre>
+        </details>
+        <!-- merge-review:end -->
         <button type="button" id="sync-local-toggle" class="btn-ghost" aria-pressed="false" onclick="toggleLocalRequests()">عرض الطلبات المحلية</button>
         <button type="button" class="btn-ghost" onclick="checkServerConnection()">فحص اتصال الخادم</button>
         <details id="sync-diagnostic-details" hidden>
             <summary>تشخيص الاتصال — دون بيانات الطلبات</summary>
             <pre id="sync-diagnostic-output" dir="ltr"></pre>
         </details>
-        <input id="sync-backup-input" type="file" accept=".json,application/json" onchange="importLocalBackup(this)" hidden>
+        <input id="sync-backup-input" type="file" multiple accept=".json,application/json" onchange="importLocalBackup(this)" hidden>
     </div>
     <div id="login-overlay">
         <div class="login-card">
@@ -1939,38 +1950,204 @@
             }
         }
 
+        const MERGE_CONFLICT_PREFIX = 'appointments_merge_conflict_v1:';
+        const BEFORE_MERGE_KEY = 'appointments_before_merge_v1';
+
+        function canonicalRecord(value) {
+            if (Array.isArray(value)) return JSON.stringify(value.map(v => canonicalRecord(v)));
+            if (value && typeof value === 'object') return JSON.stringify(Object.keys(value).sort().map(k => [k, canonicalRecord(value[k])]));
+            return JSON.stringify(value);
+        }
+
+        function normalizeMergeConflict(value) {
+            if (!value || typeof value !== 'object') throw new Error('بيانات اختلافات الدمج غير صالحة.');
+            const base = recoveryRecord(value.base, true);
+            const incoming = recoveryRecord(value.incoming, true);
+            if (!base || !incoming || base.id !== incoming.id) throw new Error('بيانات اختلافات الدمج غير صالحة.');
+            return { base: base, incoming: incoming };
+        }
+
+        function storedMergeConflicts() {
+            const conflicts = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                const key = localStorage.key(i);
+                if (key && key.startsWith(MERGE_CONFLICT_PREFIX)) {
+                    // Fail closed rather than overwrite an unreadable archive.
+                    conflicts.push(normalizeMergeConflict(JSON.parse(localStorage.getItem(key))));
+                }
+            }
+            return conflicts;
+        }
+
+        function uniqueMergeConflicts(values) {
+            const seen = new Set();
+            return values.map(normalizeMergeConflict).filter(value => {
+                const key = canonicalRecord(value);
+                if (seen.has(key)) return false;
+                seen.add(key); return true;
+            });
+        }
+
+        function preserveMergeConflicts(conflicts) {
+            const known = new Set(storedMergeConflicts().map(canonicalRecord));
+            conflicts.forEach(value => {
+                const entry = normalizeMergeConflict(value);
+                const fingerprint = canonicalRecord(entry);
+                if (known.has(fingerprint)) return;
+                let key;
+                do { key = MERGE_CONFLICT_PREFIX + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2); }
+                while (localStorage.getItem(key) !== null);
+                // Independent keys prevent different tabs from replacing each other's archives.
+                localStorage.setItem(key, JSON.stringify(entry));
+                known.add(fingerprint);
+            });
+        }
+
+        function resolveMergeConflict(entry, expectedCurrent) {
+            if (!currentUser || currentUser.role !== 'admin') return;
+            const normalized = normalizeMergeConflict(entry);
+            const id = normalized.incoming.id;
+            const current = appointments.find(row => row.id === id);
+            if (!current || dirtyDeletes.has(id) || confirmedDeletions[id]) { alert('الطلب غير موجود أو محذوف؛ لن تعيده مراجعة الاختلافات.'); return; }
+            if (canonicalRecord(current) !== canonicalRecord(expectedCurrent)) { alert('تغير الطلب منذ عرض المقارنة؛ أعد فتح المراجعة قبل اعتماد نسخة.'); showMergeConflicts(); return; }
+            if (canonicalRecord(current) === canonicalRecord(normalized.incoming)) { alert('هذه النسخة هي الحالية بالفعل.'); return; }
+            if (!confirm('اعتماد النسخة المستوردة للطلب ' + id + '؟ ستبقى النسخة الحالية في أرشيف الاختلافات، والتغيير محلي إلى أن يؤكد الخادم حفظه.')) return;
+            try {
+                // Archive the ACTUAL displaced record, including any edits since the original import.
+                preserveMergeConflicts([{ base: current, incoming: normalized.incoming }]);
+            } catch (error) { alert('تعذّر حفظ النسخة السابقة؛ لم يتم استبدال الطلب.'); return; }
+            appointments = appointments.map(row => row.id === id ? JSON.parse(JSON.stringify(normalized.incoming)) : row);
+            dirtyIds.add(id);
+            let safe = false;
+            try { safe = saveAppointments(appointments); } catch (error) { /* Keep the changed record visible and exportable. */ }
+            showMergeConflicts();
+            alert(safe ? 'اعتُمدت النسخة محليًا وحُفظت السابقة للمراجعة. لم يتأكد وصولها إلى جهاز آخر.' : 'تغير الطلب في الصفحة لكن تعذّر إكمال الحفظ. لا تغلق الصفحة؛ نزّل نسخة احتياطية.');
+        }
+
+        function showMergeConflicts() {
+            if (!currentUser || currentUser.role !== 'admin') return;
+            const details = document.getElementById('sync-merge-conflicts');
+            const output = document.getElementById('sync-merge-conflicts-output');
+            try {
+                const archive = uniqueMergeConflicts(storedMergeConflicts());
+                const current = new Map(appointments.map(row => [row.id, row]));
+                // textContent only: backup fields and attachments are untrusted content.
+                output.textContent = JSON.stringify(archive.map(entry => ({
+                    requestId: entry.incoming.id, current: current.get(entry.incoming.id) || null,
+                    originalAtMerge: entry.base, incomingForReview: entry.incoming
+                })), null, 2);
+                const actions = document.getElementById('sync-merge-conflict-actions');
+                if (actions && document.createElement) {
+                    actions.textContent = '';
+                    archive.forEach((entry, index) => {
+                        const row = document.createElement('div');
+                        const label = document.createElement('span');
+                        label.textContent = 'الطلب ' + entry.incoming.id + ' — النسخة المختلفة ' + (index + 1) + ': ';
+                        const button = document.createElement('button');
+                        button.type = 'button'; button.className = 'btn-ghost';
+                        button.textContent = 'اعتماد النسخة المستوردة للطلب ' + entry.incoming.id + ' (النسخة ' + (index + 1) + ')';
+                        const expected = JSON.parse(JSON.stringify(current.get(entry.incoming.id) || null));
+                        button.onclick = function () { resolveMergeConflict(entry, expected); };
+                        row.appendChild(label); row.appendChild(button); actions.appendChild(row);
+                    });
+                }
+                details.hidden = false; details.open = true;
+            } catch (error) { alert('تعذّر فتح اختلافات الدمج؛ لم يتم حذف أو استبدال أي بيانات.'); }
+        }
+
         function planBackupMerge(value) {
             const rows = recoveryRows(value);
-            const seen = new Set(appointments.map(a => a.id));
-            const additions = [];
-            let skipped = 0, deleted = 0;
+            const existing = new Map();
+            const currentRows = [], additions = [], conflicts = [], consolidatedIds = new Set();
+            let skipped = 0, deleted = 0, localDuplicates = 0;
+            appointments.forEach(value => {
+                const row = recoveryRecord(value);
+                if (!row) throw new Error('توجد بيانات محلية بمعرّف غير صالح؛ لم يتم تغييرها.');
+                if (existing.has(row.id)) {
+                    localDuplicates++; consolidatedIds.add(row.id);
+                    const base = existing.get(row.id);
+                    if (canonicalRecord(base) !== canonicalRecord(row)) conflicts.push({ base: base, incoming: row });
+                } else { existing.set(row.id, row); currentRows.push(row); }
+            });
             rows.forEach(value => {
                 const row = recoveryRecord(value, true);
                 if (!row) throw new Error('توجد بيانات موعد غير صالحة في النسخة؛ لم يتم استيراد أي طلب.');
-                if (seen.has(row.id)) { skipped++; return; }
                 if (dirtyDeletes.has(row.id) || confirmedDeletions[row.id]) { deleted++; return; }
-                seen.add(row.id); additions.push(row);
+                if (existing.has(row.id)) {
+                    skipped++;
+                    const base = existing.get(row.id);
+                    if (canonicalRecord(base) !== canonicalRecord(row)) conflicts.push({ base: base, incoming: row });
+                    return;
+                }
+                existing.set(row.id, row); additions.push(row);
             });
-            return { additions: additions, skipped: skipped, deleted: deleted };
+            if (value && !Array.isArray(value) && value.mergeConflicts !== undefined) {
+                if (!Array.isArray(value.mergeConflicts)) throw new Error('بيانات اختلافات الدمج غير صالحة.');
+                conflicts.push(...value.mergeConflicts.map(normalizeMergeConflict));
+            }
+            const known = new Set(storedMergeConflicts().map(canonicalRecord));
+            const freshConflicts = uniqueMergeConflicts(conflicts).filter(entry => !known.has(canonicalRecord(entry)));
+            return { additions: additions, skipped: skipped, deleted: deleted, conflicts: freshConflicts, currentRows: currentRows, localDuplicates: localDuplicates, consolidatedIds: Array.from(consolidatedIds) };
+        }
+
+        function mergeLocalDeviceCopies() {
+            if (!currentUser || currentUser.role !== 'admin') return;
+            try {
+                const files = [];
+                [STORAGE_KEY, 'appointments_all', 'appointments_backup', 'appointments_force'].forEach(key => {
+                    const raw = localStorage.getItem(key);
+                    if (raw) {
+                        recoveryRows(JSON.parse(raw));
+                        files.push({ size: new TextEncoder().encode(raw).length, text: async function () { return raw; } });
+                    }
+                });
+                // An empty import can still consolidate duplicates already in the live list.
+                if (!files.length) files.push({ size: 2, text: async function () { return '[]'; } });
+                return importLocalBackup({ files: files, value: '' });
+            } catch (error) { alert('تعذّر قراءة إحدى نسخ هذا الجهاز؛ لم يتم حذفها أو تغيير الطلبات. استخدم التصدير للمراجعة.'); }
         }
 
         async function importLocalBackup(input) {
-            const file = input.files && input.files[0];
+            const files = Array.from(input.files || []);
             input.value = '';
-            if (!file) return;
+            if (!files.length) return;
             if (!currentUser || currentUser.role !== 'admin') { alert('دمج النسخ الاحتياطية متاح لمكتب المدير العام فقط.'); return; }
+            if (backupMergeBusy) { alert('انتظر اكتمال الدمج الجاري ثم أعد اختيار الملفات.'); return; }
+            backupMergeBusy = true;
             try {
-                if (file.size > 20 * 1024 * 1024) throw new Error('حجم الملف كبير؛ الحد الأقصى 20 ميجابايت.');
-                const plan = planBackupMerge(JSON.parse(await file.text()));
-                if (!plan.additions.length) { alert('لم توجد طلبات ناقصة قابلة للإضافة؛ لم يتم تغيير أي طلب.'); return; }
-                if (!confirm('إضافة ' + plan.additions.length + ' طلب غير موجود، وتجاهل ' + plan.skipped + ' سجل موجود أو مكرر و' + plan.deleted + ' سجل محذوف صراحة؟ لن تستبدل بيانات الطلبات الحالية.')) return;
-                appointments = appointments.concat(plan.additions);
-                plan.additions.forEach(a => dirtyIds.add(a.id));
-                const safe = saveAppointments(appointments);
-                if (safe) alert('تم دمج الطلبات الناقصة محليًا فقط؛ انتظر تأكيد الحفظ على الخادم قبل اعتبارها متاحة على الأجهزة الأخرى.');
+                if (files.reduce((size, file) => size + file.size, 0) > 40 * 1024 * 1024) throw new Error('إجمالي حجم الملفات كبير؛ الحد الأقصى 40 ميجابايت.');
+                const combined = { appointments: [], mergeConflicts: [] };
+                for (const file of files) {
+                    if (file.size > 20 * 1024 * 1024) throw new Error('حجم الملف كبير؛ الحد الأقصى 20 ميجابايت للملف.');
+                    const value = JSON.parse(await file.text());
+                    combined.appointments.push(...recoveryRows(value));
+                    if (value && !Array.isArray(value) && value.mergeConflicts !== undefined) {
+                        if (!Array.isArray(value.mergeConflicts)) throw new Error('بيانات اختلافات الدمج غير صالحة.');
+                        combined.mergeConflicts.push(...value.mergeConflicts);
+                    }
+                }
+                // Plan after all reads: local edits made while files load remain the current version.
+                const plan = planBackupMerge(combined);
+                if (!plan.additions.length && !plan.conflicts.length && !plan.localDuplicates) { alert('لا توجد طلبات ناقصة أو اختلافات جديدة؛ لم يتم تغيير أي طلب.'); return; }
+                if (!confirm('دمج ' + files.length + ' ملف: توحيد ' + plan.localDuplicates + ' سجل محلي مكرر، وإضافة ' + plan.additions.length + ' طلب غير موجود، وحفظ ' + plan.conflicts.length + ' نسخة مختلفة للمراجعة دون استبدال الحالي، وتجاوز ' + plan.skipped + ' سجل موجود و' + plan.deleted + ' سجل محذوف صراحة. ستُحفظ نسخة قبل الدمج. هل تتابع؟')) return;
+                // Persist originals and competing versions BEFORE changing the live appointments.
+                localStorage.setItem(BEFORE_MERGE_KEY, JSON.stringify(localBackupPayload()));
+                preserveMergeConflicts(plan.conflicts);
+                let safe = true;
+                if (plan.additions.length || plan.localDuplicates) {
+                    appointments = plan.currentRows.concat(plan.additions);
+                    plan.consolidatedIds.forEach(id => dirtyIds.add(id));
+                    plan.additions.forEach(a => dirtyIds.add(a.id));
+                    safe = saveAppointments(appointments);
+                }
+                if (plan.conflicts.length) showMergeConflicts();
+                if (safe) alert('تم الدمج محليًا: توحيد ' + plan.localDuplicates + ' سجل محلي مكرر، و' + plan.additions.length + ' طلب جديد و' + plan.conflicts.length + ' نسخة مختلفة محفوظة للمراجعة دون استبدال. لم تتأكد المزامنة إلى جهاز آخر. عند نقل النسخة إليه يجب مراجعة اختلافاته أيضًا، أو انتظار تأكيد الخادم.');
                 else alert('الطلبات مضافة في الصفحة لكن النسخة المحلية لم تُحفظ. لا تغلق الصفحة؛ نزّل نسخة احتياطية وانتظر تأكيد الخادم.');
-            } catch (error) { alert('تعذّر دمج النسخة: ' + error.message); }
+            } catch (error) { alert('تعذّر إكمال الدمج: ' + error.message + ' لم يتم استبدال أي طلب حالي.'); }
+            finally { backupMergeBusy = false; }
         }
+
+        let backupMergeBusy = false;
 
         function markDirtyByDiff() {
             const seen = new Set();
@@ -2264,10 +2441,32 @@
             else poll(true);
         }
 
+        function localBackupPayload() {
+            return { version: 2, appointments: appointments, pendingIds: Array.from(dirtyIds), deletedIds: Array.from(dirtyDeletes),
+                mergeConflicts: uniqueMergeConflicts(storedMergeConflicts()), exportedAt: new Date().toISOString() };
+        }
+
         function downloadLocalBackup() {
-            const data = { appointments: appointments, pendingIds: Array.from(dirtyIds), deletedIds: Array.from(dirtyDeletes), exportedAt: new Date().toISOString() };
+            let data;
+            try { data = localBackupPayload(); }
+            catch (error) { alert('تعذّر قراءة أرشيف الدمج. لم يُنزّل ملف ناقص؛ احتفظ بالمتصفح مفتوحًا للمراجعة.'); return; }
+            downloadBackupData(data, 'appointments-backup-');
+        }
+
+        function downloadBeforeMergeBackup() {
+            if (!currentUser || currentUser.role !== 'admin') return;
+            try {
+                const raw = localStorage.getItem(BEFORE_MERGE_KEY);
+                if (!raw) { alert('لا توجد نسخة ما قبل الدمج على هذا المتصفح بعد.'); return; }
+                const data = JSON.parse(raw);
+                recoveryRows(data);
+                downloadBackupData(data, 'appointments-before-merge-');
+            } catch (error) { alert('تعذّر قراءة نسخة ما قبل الدمج؛ لم يتم حذفها أو استبدالها.'); }
+        }
+
+        function downloadBackupData(data, prefix) {
             const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-            const link = document.createElement('a'); link.href = url; link.download = 'appointments-backup-' + Date.now() + '.json'; link.click();
+            const link = document.createElement('a'); link.href = url; link.download = prefix + Date.now() + '.json'; link.click();
             setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
         }
 

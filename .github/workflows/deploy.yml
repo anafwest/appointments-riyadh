@@ -1,16 +1,25 @@
-# Branch-only, read-only diagnostic. The main branch deployment workflow is unchanged.
+# A single guarded recovery on this working branch; main deployment is unchanged.
 name: نشر الموقع على Firebase Hosting
 on:
   push:
     branches: [arena/281b8cf4-appointments-riyadh]
-  workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  diagnose:
+  restore:
+    if: github.event.head_commit.message == 'استعادة الحالات المفقودة فقط'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: مقارنة مجمعة دون نشر بيانات الطلبات
-        run: python3 monitor/compare-server.py
+      - name: تحضير نسخة تراجع
+        run: python3 monitor/restore-status.py prepare
+      - name: حفظ حالات ما قبل الاستعادة
+        uses: actions/upload-artifact@v4
+        with:
+          name: status-rollback
+          path: ${{ runner.temp }}/status-rollback.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: استعادة الحالات فقط بتحقق من عدم تغير الخادم
+        run: python3 monitor/restore-status.py apply

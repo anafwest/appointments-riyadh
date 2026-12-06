@@ -60,6 +60,22 @@ jobs:
             firebase deploy --only firestore:rules --project anafwest-appointments --non-interactive
           fi
 
+      - name: فحص اتصال الخادم بعد النشر — قراءة عامة مقنّعة (حقل rev فقط، دون أي بيانات مواعيد)
+        env:
+          PROBE_URL: 'https://firestore.googleapis.com/v1/projects/anafwest-appointments/databases/%28default%29/documents/appointments/main?mask.fieldPaths=db.rev'
+        run: |
+          sleep 5
+          HTTP=$(curl -sS --max-time 20 -o "$RUNNER_TEMP/probe.json" -w '%{http_code}' "$PROBE_URL") || HTTP="000"
+          echo "HTTP: $HTTP"
+          if [ "$HTTP" = "200" ]; then
+            REV=$(jq -r '.fields.db.rev.integerValue // "?"' "$RUNNER_TEMP/probe.json")
+            echo "فحص الاتصال: ناجح — القراءة العامة للمستند appointments/main تعمل، rev=$REV"
+          else
+            echo "فحص الاتصال: فاشل (HTTP $HTTP) — القراءة العامة مرفوضة، القواعد غير فعالة بعد. رمز الخطأ فقط:"
+            jq -c '{status: .error.status, message: .error.message}' "$RUNNER_TEMP/probe.json" 2>/dev/null || true
+          fi
+          rm -f "$RUNNER_TEMP/probe.json"
+
       - name: إزالة نسخة اعتماد التشغيل المؤقتة
         if: always()
         run: rm -f "$RUNNER_TEMP/firebase-rules-service-account.json"

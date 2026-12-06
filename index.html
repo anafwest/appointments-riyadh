@@ -3368,29 +3368,19 @@
         }
 
         // Display order only: never sort the stored appointments array in place.
-        // createdAt is the request creation time, not the appointment date or last edit.
-        function appointmentCreatedTime(a) {
-            const created = a && a.createdAt;
-            if (typeof created === 'string' && created.trim()) {
-                const parsed = Date.parse(created);
-                if (Number.isFinite(parsed)) return parsed;
-            } else if (typeof created === 'number' && Number.isFinite(created)) {
-                return created;
-            }
-            // Older records commonly use their creation timestamp as their ID.
-            const id = Number(a && a.id);
-            if (Number.isSafeInteger(id) && id >= 1000000000000 && id < 10000000000000) return id;
-            // If creation time is unavailable, use the displayed appointment date as a last resort.
+        function appointmentDateTime(a) {
             const date = a && a.date;
-            if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
-                const parsed = Date.parse(date + 'T' + ((a.time && /^\d{2}:\d{2}$/.test(a.time)) ? a.time : '00:00') + ':00Z');
-                if (Number.isFinite(parsed)) return parsed;
-            }
-            return null;
+            if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+            const midnight = Date.parse(date + 'T00:00:00Z');
+            if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== date) return null;
+            const time = a && a.time;
+            if (typeof time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return midnight;
+            const parts = time.split(':');
+            return midnight + (Number(parts[0]) * 60 + Number(parts[1])) * 60000;
         }
 
         function sortAppointmentsNewestFirst(list) {
-            return list.map((appointment, index) => ({ appointment, index, time: appointmentCreatedTime(appointment) }))
+            return list.map((appointment, index) => ({ appointment, index, time: appointmentDateTime(appointment) }))
                 .sort((a, b) => {
                     if (a.time === null) return b.time === null ? a.index - b.index : 1;
                     if (b.time === null) return -1;

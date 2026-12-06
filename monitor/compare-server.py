@@ -45,6 +45,18 @@ def main():
     if not isinstance(deleted, dict): deleted = {}
     unique = [k for k in a.keys() & b.keys() if len(a[k]) == len(b[k]) == 1 and k not in deleted]
     old_done = [k for k in unique if done(a[k][0])]
+    print('::notice title=ملخص المقارنة::' + ' | '.join([
+        'server_total=' + str(len(current)),
+        'server_status=' + str(sum(done(x) for x in current if isinstance(x, dict))),
+        'backup_total=' + str(len(old)),
+        'backup_status=' + str(sum(done(x) for x in old if isinstance(x, dict))),
+        'matching=' + str(len(old_done)),
+        'blank=' + str(sum(not done(b[k][0]) for k in old_done)),
+        'same=' + str(sum(a[k][0].get('status') == b[k][0].get('status') for k in old_done)),
+        'different=' + str(sum(done(b[k][0]) and a[k][0].get('status') != b[k][0].get('status') for k in old_done)),
+        'missing=' + str(sum(k not in b and any(done(x) for x in v) for k, v in a.items())),
+        'deleted=' + str(sum(k in deleted for k in a)),
+        'duplicates=' + str(sum(len(v) > 1 for v in a.values()) + sum(len(v) > 1 for v in b.values()))]))
     print('Server total:', len(current))
     print('Server status non-empty:', sum(done(x) for x in current if isinstance(x, dict)))
     print('Backup total:', len(old))

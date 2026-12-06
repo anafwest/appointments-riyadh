@@ -1,0 +1,17 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Public access explicitly accepted by the owner. This is NOT employee authorization.
+    // No expiration. Anyone can read this document, including any users/passwords inside it.
+    match /appointments/main {
+      allow get: if true;
+      allow create, update: if request.resource.data.db is map
+        && request.resource.data.db.appointments is list
+        && request.resource.data.db.rev is int;
+      allow list, delete: if false;
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

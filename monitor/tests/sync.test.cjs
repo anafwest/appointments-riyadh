@@ -438,3 +438,50 @@ test('a new verified read can replace a stale cached revision after a server res
   const s = setup(); s.run('confirmedRevision=1000;confirmedAppointments=[{id:1}];serverSnapshotFresh=false;recordServerSnapshot({appointments:[{id:1},{id:2}],rev:2});');
   assert.equal(s.run('confirmedRevision'), 2); assert.equal(s.run('sharedRowsForRole().length'), 2);
 });
+
+test('legacy synchronizer prefers original getDoc API and verifies a server snapshot', async () => {
+  const s = setup(); let reads = 0;
+  s.context.window.__FS = {
+    async getDoc() { reads++; return { metadata: { fromCache: false, hasPendingWrites: false }, exists: () => true, data: () => ({ db: db(rows(111), 8) }) }; },
+    async getDocFromServer() { throw new Error('ordinary legacy read should use getDoc'); }
+  };
+  const result = await s.run('ghGetDb(true)'); s.context.result = result;
+  assert.equal(reads, 1); assert.equal(s.run('authoritativeReads.has(result)'), true);
+  s.run('applyRemote(result, authoritativeReads.has(result))');
+  assert.equal(s.run('syncDiagnosticReport().snapshot.scopedCount'), 111);
+  assert.equal(s.run('syncDiagnosticReport().syncMode'), 'legacy-firebase');
+});
+test('legacy SDK cache and pending local snapshots are never reported as server confirmation', async () => {
+  for (const metadata of [{ fromCache: true, hasPendingWrites: false }, { fromCache: false, hasPendingWrites: true }]) {
+    const s = setup(); s.context.window.__FS = {
+      async getDoc() { return { metadata, exists: () => true, data: () => ({ db: db(rows(110)) }) }; }
+    };
+    s.run('appointments = [{id: 111, name: "pending"}]; saveAppointments(appointments)');
+    const result = await s.run('ghGetDb(true)'); s.context.result = result;
+    assert.equal(s.run('authoritativeReads.has(result)'), false);
+    s.run('applyRemote(result, authoritativeReads.has(result))');
+    assert.equal(s.journal().pending.some(a => a.id === 111), true);
+    assert.equal(s.run('syncDiagnosticReport().snapshot.scopedCount'), null);
+    assert.equal(s.run('syncDiagnosticReport().read'), null);
+  }
+});
+test('legacy reader retries Firebase after a previous failure instead of staying on db.json', async () => {
+  const s = setup(); let reads = 0;
+  s.context.window.__FS = { async getDoc() {
+    reads++; if (reads === 1) throw Object.assign(new Error('denied'), { code: 'permission-denied' });
+    return { metadata: { fromCache: false, hasPendingWrites: false }, exists: () => true, data: () => ({ db: db(rows(111)) }) };
+  } };
+  s.context.fetch = async () => ({ ok: true, text: async () => JSON.stringify(db(rows(106))) });
+  s.context.fallback = await s.run('ghGetDb(true)'); assert.equal(s.run('authoritativeReads.has(fallback)'), false);
+  s.context.live = await s.run('ghGetDb(true)'); assert.equal(s.run('authoritativeReads.has(live)'), true);
+  assert.equal(reads, 2); assert.equal(s.context.live.appointments.length, 111);
+});
+test('legacy write boundary fails safely without transactions rather than overwriting a cached full document', async () => {
+  const s = setup(); let blindWrites = 0;
+  s.context.window.__FS = { async setDoc() { blindWrites++; } };
+  s.run('appointments = [{id: 111, name: "pending"}]; saveAppointments(appointments)');
+  await s.run('doSync()');
+  assert.equal(blindWrites, 0); assert.equal(s.journal().pending.length, 1);
+  assert.equal(s.run('syncDiagnosticReport().write.ok'), false);
+  assert.equal(s.run('syncDiagnosticReport().write.code'), 'sdk-unavailable');
+});

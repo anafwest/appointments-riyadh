@@ -1,0 +1,65 @@
+name: نشر قواعد Firestore بموافقة صريحة
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_public_access:
+        description: 'أوافق على نشر القواعد العامة بلا انتهاء للمستند appointments/main'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firebase-firestore-rules-live
+  cancel-in-progress: false
+
+jobs:
+  rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: التحقق من الموافقة وصلاحية إعداد النشر
+        env:
+          APPROVED: ${{ inputs.confirm_public_access }}
+          SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          CI_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+        run: |
+          if [ "$APPROVED" != "true" ]; then
+            echo "::error::لم تتم الموافقة الصريحة على نشر هذه القواعد العامة."
+            exit 1
+          fi
+          if [ -z "$SA_JSON" ] && [ -z "$CI_TOKEN" ]; then
+            echo "::error::لم تُنشر القواعد: بيانات اعتماد Firebase غير موجودة في Actions Secrets."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: تثبيت أداة النشر
+        run: npm install --global firebase-tools@15
+
+      - name: نشر القواعد فقط إلى المشروع الحالي
+        env:
+          SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+        run: |
+          if [ -n "$SA_JSON" ]; then
+            umask 077
+            export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/firebase-rules-service-account.json"
+            printf '%s' "$SA_JSON" > "$GOOGLE_APPLICATION_CREDENTIALS"
+            unset FIREBASE_TOKEN
+            firebase deploy --only firestore:rules --project anafwest-appointments --non-interactive
+          else
+            firebase deploy --only firestore:rules --project anafwest-appointments --non-interactive
+          fi
+
+      - name: إزالة نسخة اعتماد التشغيل المؤقتة
+        if: always()
+        run: rm -f "$RUNNER_TEMP/firebase-rules-service-account.json"

@@ -74,7 +74,7 @@ test('no recovery UID, external worker dependency or Firebase-auth bootstrap gat
   assert.match(html, /window\.__FS = \{ dbFirestore, docRef, getDoc, getDocFromServer, setDoc, onSnapshot, runTransaction \}/);
   assert.match(html, /bootstrap\(\);/);
   const config = JSON.parse(fs.readFileSync(path.join(root, 'firebase.json')));
-  assert.equal(config.functions, undefined); assert.equal(config.firestore, undefined);
+  assert.equal(config.functions, undefined); assert.equal(config.firestore.rules, 'firestore.rules');
   assert.equal(fs.existsSync(path.join(root, 'auth-config.json')), false);
 });
 test('rollback preserves both HTML copies and director/sync features', () => {

@@ -27,13 +27,9 @@ jobs:
           elif [ -n "$CI_TOKEN" ]; then
             echo "mode=token" >> "$GITHUB_OUTPUT"
           else
-            echo "mode=none" >> "$GITHUB_OUTPUT"
+            echo "::error::لم يتم النشر إلى anafwest-appointments.web.app: أضف بيانات اعتماد النشر إلى GitHub Actions Secrets، ثم أعد التشغيل. نجاح GitHub Pages لا يعني نشر Firebase Hosting. لا تضع المفاتيح في الصفحة أو المحادثة."
+            exit 1
           fi
-
-      - name: تنبيه — لا يوجد سر نشر (تم تخطي النشر)
-        if: steps.check.outputs.mode == 'none'
-        run: |
-          echo "::warning::لم يُضبط FIREBASE_SERVICE_ACCOUNT ولا FIREBASE_TOKEN — تم تخطي النشر. أضف السر من إعدادات المستودع (Settings → Secrets and variables → Actions) ثم أعد تشغيل هذه الوحدة."
 
       - name: النشر بحساب الخدمة (FIREBASE_SERVICE_ACCOUNT)
         if: steps.check.outputs.mode == 'sa'

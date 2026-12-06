@@ -60,7 +60,11 @@ def main():
         'blank_old_signed_or_completed=' + str(sum(bool(a[k][0].get('signed') or a[k][0].get('completed')) for k in old_done if not done(b[k][0]))),
         'blank_server_signed_or_completed=' + str(sum(bool(b[k][0].get('signed') or b[k][0].get('completed')) for k in old_done if not done(b[k][0]))),
         'blank_old_new_status=' + str(sum(a[k][0].get('status') == 'جديد' for k in old_done if not done(b[k][0]))),
-        'blank_server_referred=' + str(sum(bool(b[k][0].get('toDeptNote')) for k in old_done if not done(b[k][0])))]))
+        'blank_server_referred=' + str(sum(bool(b[k][0].get('toDeptNote')) for k in old_done if not done(b[k][0]))),
+        'blank_statement_diff=' + str(sum(a[k][0].get('statement') != b[k][0].get('statement') for k in old_done if not done(b[k][0]))),
+        'blank_opinion_diff=' + str(sum(a[k][0].get('directorOpinion') != b[k][0].get('directorOpinion') for k in old_done if not done(b[k][0]))),
+        'blank_signed_diff=' + str(sum(a[k][0].get('signed') != b[k][0].get('signed') for k in old_done if not done(b[k][0]))),
+        'blank_completed_diff=' + str(sum(a[k][0].get('completed') != b[k][0].get('completed') for k in old_done if not done(b[k][0])))]))
     print('Server total:', len(current))
     print('Server status non-empty:', sum(done(x) for x in current if isinstance(x, dict)))
     print('Backup total:', len(old))

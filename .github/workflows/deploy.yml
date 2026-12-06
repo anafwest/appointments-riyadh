@@ -1,40 +1,49 @@
-# Temporary read-only readiness check on the current working branch.
 name: نشر الموقع على Firebase Hosting
+
 on:
   push:
-    branches: [arena/281b8cf4-appointments-riyadh]
+    branches: [main]
+  workflow_dispatch:
+
 permissions:
   contents: read
+  checks: write
+
 jobs:
-  check:
+  deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: فحص صلاحيات النشر ومطابقة الواجهة دون نشر
+
+      - name: التحقق من إعدادات النشر
+        id: check
         env:
           SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           CI_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
         run: |
           if [ -n "$SA_JSON" ]; then
-            echo '::notice title=صلاحية النشر::SERVICE_ACCOUNT_PRESENT'
+            echo "mode=sa" >> "$GITHUB_OUTPUT"
           elif [ -n "$CI_TOKEN" ]; then
-            echo '::notice title=صلاحية النشر::TOKEN_PRESENT'
+            echo "mode=token" >> "$GITHUB_OUTPUT"
           else
-            echo '::notice title=صلاحية النشر::NO_DEPLOY_CREDENTIALS'
+            echo "::error::لم يتم النشر إلى anafwest-appointments.web.app: أضف بيانات اعتماد النشر إلى GitHub Actions Secrets، ثم أعد التشغيل. نجاح GitHub Pages لا يعني نشر Firebase Hosting. لا تضع المفاتيح في الصفحة أو المحادثة."
+            exit 1
           fi
-          python3 - <<'PY'
-          import hashlib, urllib.request
-          try:
-              with urllib.request.urlopen('https://anafwest-appointments.web.app/', timeout=25) as r:
-                  live = r.read().decode('utf8')
-              current = open('index.html', encoding='utf8').read()
-              def section(s, a, b):
-                  if a not in s or b not in s: return None
-                  return s[s.index(a):s.index(b)]
-              start = '        function getFiltered() {'
-              end = '        function render() {'
-              a, b = section(live, start, end), section(current, start, end)
-              print('::notice title=فحص الواجهة::live_identical=' + str(live == current).lower() + ' live_list_function_found=' + str(a is not None).lower() + ' current_list_function_found=' + str(b is not None).lower() + ' live_uses_sync_journal=' + str('appointments_sync_v1' in live).lower())
-          except Exception as e:
-              print('::notice title=فحص الواجهة::FETCH_FAILED_' + type(e).__name__)
-          PY
+
+      - name: النشر بحساب الخدمة (FIREBASE_SERVICE_ACCOUNT)
+        if: steps.check.outputs.mode == 'sa'
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          projectId: anafwest-appointments
+          channelId: live
+
+      - name: النشر برمز CI (FIREBASE_TOKEN)
+        if: steps.check.outputs.mode == 'token'
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+        run: |
+          npm install -g firebase-tools
+          firebase deploy --only hosting --non-interactive --no-clipboard --token "$FIREBASE_TOKEN"

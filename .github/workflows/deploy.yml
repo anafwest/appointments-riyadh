@@ -1,49 +1,16 @@
+# Branch-only, read-only diagnostic. The main branch deployment workflow is unchanged.
 name: نشر الموقع على Firebase Hosting
-
 on:
   push:
-    branches: [main]
+    branches: [arena/281b8cf4-appointments-riyadh]
   workflow_dispatch:
-
 permissions:
   contents: read
-  checks: write
-
 jobs:
-  deploy:
+  diagnose:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-
-      - name: التحقق من إعدادات النشر
-        id: check
-        env:
-          SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          CI_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
-        run: |
-          if [ -n "$SA_JSON" ]; then
-            echo "mode=sa" >> "$GITHUB_OUTPUT"
-          elif [ -n "$CI_TOKEN" ]; then
-            echo "mode=token" >> "$GITHUB_OUTPUT"
-          else
-            echo "::error::لم يتم النشر إلى anafwest-appointments.web.app: أضف بيانات اعتماد النشر إلى GitHub Actions Secrets، ثم أعد التشغيل. نجاح GitHub Pages لا يعني نشر Firebase Hosting. لا تضع المفاتيح في الصفحة أو المحادثة."
-            exit 1
-          fi
-
-      - name: النشر بحساب الخدمة (FIREBASE_SERVICE_ACCOUNT)
-        if: steps.check.outputs.mode == 'sa'
-        uses: FirebaseExtended/action-hosting-deploy@v0
-        with:
-          repoToken: ${{ secrets.GITHUB_TOKEN }}
-          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          projectId: anafwest-appointments
-          channelId: live
-
-      - name: النشر برمز CI (FIREBASE_TOKEN)
-        if: steps.check.outputs.mode == 'token'
-        env:
-          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
-        run: |
-          npm install -g firebase-tools
-          firebase deploy --only hosting --non-interactive --no-clipboard --token "$FIREBASE_TOKEN"
+      - name: مقارنة مجمعة دون نشر بيانات الطلبات
+        run: python3 monitor/compare-server.py

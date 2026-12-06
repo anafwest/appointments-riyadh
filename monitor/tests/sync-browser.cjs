@@ -121,6 +121,43 @@ const seed = count => ({ appointments: rows(count), rev: 9, users: [], departmen
     assert.equal(await total(other), '113');
     await b.setOffline(false); await other.evaluate(() => retrySyncNow());
     await other.waitForFunction(() => document.querySelector('#stats-grid .stat-label').textContent === 'إجمالي الطلبات على الخادم');
+    // Actual multi-file input and downloaded backups: a colleague's differing version is not overwritten.
+    await page.evaluate(() => { window.fakeFirebase.reject = true; });
+    const baseRow = copy(database.appointments.find(row => row.id === 1));
+    const incoming = { ...baseRow, statement: '<img src=x onerror="window.mergeXss=true"> colleague fixture' };
+    const files = [
+      { name: 'colleague.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ appointments: [incoming] })) },
+      { name: 'work.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ appointments: [{ id: 114, name: 'merge addition' }, { id: '114', name: 'merge addition' }] })) }
+    ];
+    await page.locator('#sync-backup-input').setInputFiles(files);
+    await page.waitForFunction(() => storedMergeConflicts().length === 1 && appointments.some(row => row.id === 114));
+    assert.equal(await page.evaluate(() => appointments.find(row => row.id === 1).statement || ''), baseRow.statement || '');
+    assert.equal(await page.evaluate(() => appointments.filter(row => row.id === 114).length), 1);
+    assert.equal(await total(page), '113'); assert.equal(database.appointments.length, 113);
+    assert.equal(await page.locator('#sync-merge-conflicts-output img').count(), 0);
+    assert.equal(await page.evaluate(() => window.mergeXss), undefined);
+    const beforeEvent = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'تنزيل نسخة ما قبل الدمج', exact: true }).click();
+    const beforeDownload = await beforeEvent;
+    const beforeData = JSON.parse(fs.readFileSync(await beforeDownload.path(), 'utf8'));
+    assert.equal(beforeData.appointments.length, 113);
+    // Reimporting the same files duplicates neither live rows nor the conflict archive.
+    await page.locator('#sync-backup-input').setInputFiles(files);
+    assert.equal(await page.evaluate(() => appointments.filter(row => row.id === 114).length), 1);
+    assert.equal(await page.evaluate(() => storedMergeConflicts().length), 1);
+    await page.locator('#sync-merge-conflict-actions button').first().click();
+    await page.waitForFunction(() => appointments.find(row => row.id === 1).statement?.includes('colleague fixture'));
+    assert.equal(await page.evaluate(() => storedMergeConflicts()[0].base.statement || ''), baseRow.statement || '');
+    const exportEvent = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'تنزيل نسخة احتياطية', exact: true }).click();
+    const exported = JSON.parse(fs.readFileSync(await (await exportEvent).path(), 'utf8'));
+    assert.equal(exported.appointments.length, 114); assert.equal(exported.mergeConflicts.length, 1);
+    await page.reload(); await page.locator('#login-overlay').waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'مراجعة اختلافات الدمج', exact: true }).click();
+    assert.equal(await page.evaluate(() => storedMergeConflicts().length), 1);
+    assert.equal(await page.evaluate(() => appointments.find(row => row.id === 1).statement.includes('colleague fixture')), true);
+    assert.equal(await page.evaluate(() => window.mergeXss), undefined);
+    console.log('PASS: multi-file merge, deduplication, conflict review/adoption, premerge/download export and archive persistence across reload.');
     assert.deepEqual(errors, []);
     console.log('PASS: real form save/failure/reload/retry, 107/110 local recovery, shared server total stays 106 until ACK → 111.');
     console.log('PASS: two isolated devices share total 111 despite separate pending records, read diagnostic does not write, concurrent commits converge to 113 on both via realtime updates.');

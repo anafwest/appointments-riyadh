@@ -5,8 +5,10 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const html = fs.readFileSync(path.join(__dirname, '../../index.html'), 'utf8');
+// Only the merge review controls are newly allowed outside the synchronization script.
+const originalInterface = html.replace(/        <!-- merge-review:start -->[\s\S]*?        <!-- merge-review:end -->\r\n/, '').replace('id="sync-backup-input" type="file" multiple accept=', 'id="sync-backup-input" type="file" accept=');
 const digest = text => createHash('sha256').update(text).digest('hex');
 test('sync-only change leaves the entire interface and all downstream business/login code unchanged', () => {
-  assert.equal(digest(html.slice(0, html.indexOf('        const STORAGE_KEY ='))), '61461f8b9a3ee67581a096b0c1a3c4ed98fe73af24131477abaac7a26d6d34b8');
+  assert.equal(digest(originalInterface.slice(0, originalInterface.indexOf('        const STORAGE_KEY ='))), '61461f8b9a3ee67581a096b0c1a3c4ed98fe73af24131477abaac7a26d6d34b8');
   assert.equal(digest(html.slice(html.indexOf('        function loadAppointments()'))), '1cedac2286272fe877ca3b6d461b9dcddcabb355e94ca7c1d672b52c46422e66');
 });

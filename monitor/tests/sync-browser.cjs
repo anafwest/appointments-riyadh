@@ -38,18 +38,6 @@ const seed = count => ({ appointments: rows(count), rev: 9, users: [], departmen
     });
     await context.addInitScript(() => {
       window.fakeFirebase = { reject: true, commits: 0 };
-      const uid = 'z5zQ6Fs4bBQMyhktGXqQdFqVJMz1';
-      let authCallback;
-      const auth = { currentUser: sessionStorage.getItem('fake-auth') ? { uid } : null };
-      window.__AUTH = {
-        allowedUid: uid, auth,
-        observe(callback) { authCallback = callback; setTimeout(() => callback(auth.currentUser), 0); },
-        async login(email, password) {
-          if (email !== 'test@example.test' || password !== 'test-password') throw Object.assign(new Error('invalid'), { code: 'auth/invalid-credential' });
-          auth.currentUser = { uid }; sessionStorage.setItem('fake-auth', '1'); authCallback(auth.currentUser);
-        },
-        async logout() { auth.currentUser = null; sessionStorage.removeItem('fake-auth'); authCallback(null); }
-      };
       window.__FS = {
         docRef: {}, dbFirestore: {},
         async getDocFromServer() {
@@ -73,7 +61,7 @@ const seed = count => ({ appointments: rows(count), rev: 9, users: [], departmen
   async function open(context) {
     const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message)); page.on('dialog', dialog => dialog.accept());
     await page.goto('https://appointments.test/');
-    await page.locator('#login-user').fill('test@example.test'); await page.locator('#login-pass').fill('test-password');
+    await page.locator('#login-user').fill('M2'); await page.locator('#login-pass').fill('123');
     await page.locator('#login-fields button').click(); await page.locator('#login-overlay').waitFor({ state: 'hidden' });
     return page;
   }

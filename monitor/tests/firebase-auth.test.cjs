@@ -5,62 +5,79 @@ const vm = require('node:vm');
 const path = require('node:path');
 const root = path.join(__dirname, '../..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-const uid = 'z5zQ6Fs4bBQMyhktGXqQdFqVJMz1';
-const login = html.slice(html.indexOf('        let firebaseLoginObserved'), html.indexOf('        function applyUser()'));
+const login = html.slice(html.indexOf('        function doLogin()'), html.indexOf('        function applyUser()'));
+const users = [
+  { user: 'fixture-office', pass: 'test-password', name: 'Office fixture', role: 'admin' },
+  { user: 'fixture-director', pass: 'test-password', name: 'Director fixture', role: 'director' },
+  { user: 'fixture-dept', pass: 'test-password', name: 'Department fixture', role: 'dept', dept: 'Department A' }
+];
 function setup() {
-  const ids = ['login-overlay', 'login-error', 'login-user', 'login-pass', 'user-box', 'stats-grid'];
-  const elements = Object.fromEntries(ids.map(id => [id, { value: '', style: {}, innerHTML: '', textContent: '' }]));
-  const removed = []; const ctx = {
-    document: { getElementById: id => elements[id] }, window: {},
-    sessionStorage: { removeItem: key => removed.push(key) },
-    tableBody: { innerHTML: 'cached rows' }, currentUser: null,
-    firestoreUnsubscribe: null, serverSnapshotFresh: true, currentTab: 'done',
-    hasPendingChanges: () => false, persistSyncState: () => true, syncing: false,
-    bootstrap() { ctx.boots++; }, applyUser() { ctx.applied++; }, render() {}, startFirestoreListener() {}, retrySyncNow() {},
-    alert() {}, location: { reload() { ctx.reloaded = true; } }, boots: 0, applied: 0
+  const elements = Object.fromEntries(['login-user', 'login-pass', 'login-error', 'login-overlay'].map(id => [id, { value: '', textContent: '', style: {} }]));
+  const sessions = new Map();
+  const ctx = {
+    USERS: structuredClone(users), currentUser: null, currentTab: 'done', syncing: false,
+    document: { getElementById: id => elements[id] },
+    sessionStorage: { setItem: (k, v) => sessions.set(k, v), getItem: k => sessions.get(k), removeItem: k => sessions.delete(k) },
+    applyUser() { ctx.applied++; }, render() { ctx.rendered++; },
+    hasPendingChanges: () => false, persistSyncState: () => true,
+    alert() { ctx.warned = true; }, location: { reload() { ctx.reloaded = true; } }, applied: 0, rendered: 0
   };
   vm.createContext(ctx); vm.runInContext(login, ctx);
-  let observer;
-  ctx.window.__AUTH = { allowedUid: uid, auth: { currentUser: null }, observe(cb) { observer = cb; }, async login(email, password) { ctx.sent = { email, password }; }, async logout() { ctx.signedOut = true; } };
-  ctx.initializeFirebaseLogin();
-  return { ctx, elements, removed, notify: user => { ctx.window.__AUTH.auth.currentUser = user; observer(user); } };
+  return { ctx, elements, sessions };
 }
-test('no auth or unapproved UID cannot bootstrap or display cached records', () => {
-  const s = setup(); s.notify(null); assert.equal(s.ctx.boots, 0); assert.equal(s.ctx.tableBody.innerHTML, '');
-  s.notify({ uid: 'another-account' }); assert.equal(s.ctx.boots, 0); assert.equal(s.ctx.currentUser, null);
+test('old usernames/passwords log in without Firebase Auth, email or external hosting', () => {
+  for (const user of users) {
+    const { ctx, elements } = setup();
+    elements['login-user'].value = ' ' + user.user + ' '; elements['login-pass'].value = ' ' + user.pass + ' ';
+    ctx.doLogin();
+    assert.equal(ctx.currentUser.user, user.user); assert.equal(ctx.currentUser.role, user.role);
+    assert.equal(ctx.currentUser.dept, user.dept); assert.equal(ctx.currentTab, 'active');
+    assert.equal(elements['login-overlay'].style.display, 'none'); assert.equal(ctx.applied, 1); assert.equal(ctx.rendered, 1);
+  }
 });
-test('approved Firebase session bootstraps once; local credentials do not assign roles', () => {
-  const s = setup(); s.notify({ uid }); s.notify({ uid });
-  assert.equal(s.ctx.boots, 1); assert.equal(s.ctx.currentUser.role, 'admin'); assert.equal(s.ctx.currentUser.firebaseUid, uid);
-  assert.deepEqual(s.removed, ['appointments_user', 'appointments_user']);
+test('incorrect or differently cased credentials do not enter UI', () => {
+  for (const [username, password] of [['fixture-office', 'wrong'], ['FIXTURE-OFFICE', 'test-password'], ['', '']]) {
+    const { ctx, elements, sessions } = setup();
+    elements['login-user'].value = username; elements['login-pass'].value = password; ctx.doLogin();
+    assert.equal(ctx.currentUser, null); assert.equal(ctx.applied, 0); assert.equal(sessions.size, 0);
+    assert.match(elements['login-error'].textContent, /غير صحيحة/);
+  }
 });
-test('password is sent only to auth API, preserved exactly, then removed from the field', async () => {
-  const s = setup(); s.elements['login-user'].value = ' user@example.test '; s.elements['login-pass'].value = ' password with spaces ';
-  await s.ctx.doLogin(); assert.deepEqual(s.ctx.sent, { email: 'user@example.test', password: ' password with spaces ' });
-  assert.equal(s.elements['login-pass'].value, ''); assert.equal(s.ctx.currentUser, null);
+test('no credentials or roles are rewritten; session contains username only', () => {
+  const { ctx, elements, sessions } = setup();
+  elements['login-user'].value = users[0].user; elements['login-pass'].value = users[0].pass;
+  ctx.doLogin(); assert.deepEqual(JSON.parse(JSON.stringify(ctx.USERS)), users);
+  assert.deepEqual(JSON.parse(sessions.get('appointments_user')), { user: users[0].user });
+  assert.doesNotMatch(sessions.get('appointments_user'), /test-password|admin/);
 });
-test('failed authentication does not fall back to legacy USERS lookup', async () => {
-  const s = setup(); s.elements['login-user'].value = 'M2'; s.elements['login-pass'].value = '123';
-  s.ctx.window.__AUTH.login = async () => { throw { code: 'auth/invalid-credential' }; };
-  await s.ctx.doLogin(); assert.equal(s.ctx.currentUser, null); assert.equal(s.ctx.boots, 0); assert.match(s.elements['login-error'].textContent, /Firebase/);
+test('logout blocks during save and preserves pending data if storage fails', () => {
+  const { ctx } = setup(); ctx.syncing = true; ctx.doLogout(); assert.equal(ctx.reloaded, undefined);
+  ctx.syncing = false; ctx.hasPendingChanges = () => true; ctx.persistSyncState = () => false;
+  ctx.doLogout(); assert.equal(ctx.reloaded, undefined); assert.equal(ctx.warned, true);
+  ctx.persistSyncState = () => true; ctx.doLogout(); assert.equal(ctx.reloaded, true);
 });
-test('session expiry unsubscribes listener and hides cached UI without erasing local backups', () => {
-  const s = setup(); let stopped = false; s.notify({ uid }); s.ctx.firestoreUnsubscribe = () => { stopped = true; };
-  s.notify(null); assert.equal(stopped, true); assert.equal(s.ctx.currentUser, null); assert.equal(s.elements['login-overlay'].style.display, 'flex');
+test('session restore resolves existing users, not roles supplied by sessionStorage', () => {
+  const start = html.indexOf('        async function loadFromDb(db)');
+  const end = html.indexOf('        function ', start);
+  const source = html.slice(start, end);
+  const { ctx, elements, sessions } = setup();
+  Object.assign(ctx, { applyRemote() {}, authoritativeReads: new WeakSet(), console });
+  vm.runInContext(source, ctx);
+  sessions.set('appointments_user', JSON.stringify({ user: users[2].user, role: 'admin', pass: 'forged' }));
+  return ctx.loadFromDb({}).then(() => {
+    assert.equal(ctx.currentUser.role, 'dept'); assert.equal(ctx.currentUser.dept, 'Department A');
+    assert.equal(elements['login-overlay'].style.display, 'none');
+  });
 });
-test('sign-out preserves pending local data and aborts if storage is unsafe', async () => {
-  const s = setup(); s.ctx.hasPendingChanges = () => true; s.ctx.persistSyncState = () => false;
-  await s.ctx.doLogout(); assert.equal(s.ctx.signedOut, undefined);
-  s.ctx.persistSyncState = () => true; await s.ctx.doLogout(); assert.equal(s.ctx.signedOut, true); assert.equal(s.ctx.reloaded, true);
+test('no recovery UID, external worker dependency or Firebase-auth bootstrap gate remains', () => {
+  assert.doesNotMatch(html, /__AUTH|firebase-auth\.js|auth-config\.json|workers\.dev|legacyLogin|initializeFirebaseLogin|z5zQ6Fs4bBQMyhktGXqQdFqVJMz1/);
+  assert.match(html, /window\.__FS = \{ dbFirestore, docRef, getDoc, getDocFromServer, setDoc, onSnapshot, runTransaction \}/);
+  assert.match(html, /bootstrap\(\);/);
+  const config = JSON.parse(fs.readFileSync(path.join(root, 'firebase.json')));
+  assert.equal(config.functions, undefined); assert.equal(config.firestore, undefined);
+  assert.equal(fs.existsSync(path.join(root, 'auth-config.json')), false);
 });
-test('Firestore rules narrowly scope the recovery account, reject other documents and document deletion', () => {
-  const rules = fs.readFileSync(path.join(root, 'firestore.rules'), 'utf8');
-  assert.ok(rules.includes(`request.auth.uid == '${uid}'`));
-  assert.match(rules, /match \/appointments\/main/); assert.match(rules, /allow delete: if false/);
-  assert.match(rules, /allow read, write: if false/); assert.doesNotMatch(rules, /timestamp\.date|if true/);
-});
-test('production SDK gates reads, listener and transactions; bootstrap waits for Firebase login', () => {
-  for (const pattern of [/getDocFromServer\(ref\) \{ requireAccess\(\)/, /runTransaction\(db, callback\) \{ requireAccess\(\)/, /onSnapshot\(\.\.\.args\) \{ requireAccess\(\)/]) assert.match(html, pattern);
-  assert.doesNotMatch(login, /USERS\.find|JSON\.stringify\(.*pass/);
-  assert.match(html, /initializeFirebaseLogin\(\);\s*<\/script>/);
+test('rollback preserves both HTML copies and director/sync features', () => {
+  assert.equal(html, fs.readFileSync(path.join(root, 'المواعيد - أمانة الرياض.html'), 'utf8'));
+  for (const feature of ['runTransaction', 'persistSyncState', 'recordServerSnapshot', 'downloadLocalBackup', 'retrySyncNow', 'فحص اتصال الخادم', 'sync-local-toggle', 'opinion-overlay']) assert.ok(html.includes(feature), feature);
 });

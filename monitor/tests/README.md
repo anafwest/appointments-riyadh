@@ -51,3 +51,7 @@ CHROMIUM_EXECUTABLE=/path/to/chromium node monitor/tests/sync-browser.cjs
 - `document-too-large` / `invalid-argument`: مراجعة حد حجم مستند Firestore وطريقة تخزين المرفقات؛ لا تُسقط الطلبات لتقليل الحجم.
 
 صلاحيات نشر Firebase Hosting لا تثبت صلاحية حفظ البيانات في Firestore والعكس صحيح. لم تغيّر هذه المعالجة قواعد الإنتاج، ولم تفتح الكتابة العامة.
+
+## الرجوع للدخول القديم
+
+عادت الواجهة إلى الدخول السابق بقائمة المستخدمين، دون حساب استعادة أو Cloudflare. التفاصيل والحدود في `docs/firebase-auth-recovery.md`. اختبارات `firebase-auth.test.cjs` الآن تتحقق من رجوع الدخول والحفاظ على خصائص الحفظ، ولا تدعي توثيق Firebase من جهة الخادم. لا توجد قواعد عامة مرفقة أو نشر قواعد تلقائي. رجوع الدخول لا يعالج صلاحيات Firestore المنتهية.

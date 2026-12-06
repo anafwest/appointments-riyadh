@@ -7,7 +7,6 @@
     <script type="module">
         import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.13.1/firebase-app.js';
         import { getFirestore, doc, getDoc, getDocFromServer, setDoc, onSnapshot, runTransaction } from 'https://www.gstatic.com/firebasejs/10.13.1/firebase-firestore.js';
-        import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, setPersistence, browserSessionPersistence } from 'https://www.gstatic.com/firebasejs/10.13.1/firebase-auth.js';
         const firebaseConfig = {
             apiKey: "AIzaSyCnyHc6EEk74CpVqS23QkUbsqR-TEy6R3o",
             authDomain: "anafwest-appointments.firebaseapp.com",
@@ -20,32 +19,7 @@
         const app = initializeApp(firebaseConfig);
         const dbFirestore = getFirestore(app);
         const docRef = doc(dbFirestore, 'appointments', 'main');
-        const auth = getAuth(app);
-        const allowedUid = 'z5zQ6Fs4bBQMyhktGXqQdFqVJMz1';
-        const requireAccess = () => {
-            if (!auth.currentUser || auth.currentUser.uid !== allowedUid) throw Object.assign(new Error('Sign in required'), { code: 'unauthenticated' });
-        };
-        window.__AUTH = {
-            allowedUid, auth,
-            async login(email, password) {
-                await setPersistence(auth, browserSessionPersistence);
-                const result = await signInWithEmailAndPassword(auth, email, password);
-                if (result.user.uid !== allowedUid) {
-                    await signOut(auth);
-                    throw Object.assign(new Error('Account not approved'), { code: 'auth/account-not-approved' });
-                }
-                return result.user;
-            },
-            logout: () => signOut(auth),
-            observe: callback => onAuthStateChanged(auth, callback)
-        };
-        // Client checks improve UX; firestore.rules is the actual server-side access boundary.
-        window.__FS = {
-            dbFirestore, docRef,
-            getDocFromServer(ref) { requireAccess(); return getDocFromServer(ref); },
-            runTransaction(db, callback) { requireAccess(); return runTransaction(db, callback); },
-            onSnapshot(...args) { requireAccess(); return onSnapshot(...args); }
-        };
+        window.__FS = { dbFirestore, docRef, getDoc, getDocFromServer, setDoc, onSnapshot, runTransaction };
         window.dispatchEvent(new Event('firebase-ready'));
     </script>
 
@@ -1061,8 +1035,8 @@
                 <button type="button" class="action-btn" onclick="connectGh()">ربط النظام</button>
             </div>
             <div id="login-fields">
-                <input type="text" id="login-user" autocomplete="username" placeholder="البريد الإلكتروني لحساب Firebase" onkeydown="if(event.key==='Enter'){event.preventDefault();doLogin();}">
-                <input type="password" id="login-pass" autocomplete="current-password" placeholder="كلمة مرور حساب Firebase" onkeydown="if(event.key==='Enter'){event.preventDefault();doLogin();}">
+                <input type="text" id="login-user" placeholder="اسم المستخدم" onkeydown="if(event.key==='Enter'){event.preventDefault();doLogin();}">
+                <input type="password" id="login-pass" placeholder="كلمة المرور" onkeydown="if(event.key==='Enter'){event.preventDefault();doLogin();}">
                 <button type="button" class="action-btn" onclick="doLogin()">دخول</button>
                 <div class="login-error" id="login-error"></div>
             </div>
@@ -1699,7 +1673,7 @@
             // Deliberately exclude request IDs, names, credentials, signatures and server payloads.
             return {
                 version: 1, generatedAt: new Date().toISOString(), projectId: 'anafwest-appointments',
-                online: navigator.onLine !== false, sdkLoaded: !!window.__FS, authenticated: !!(window.__AUTH && window.__AUTH.auth.currentUser),
+                online: navigator.onLine !== false, sdkLoaded: !!window.__FS,
                 snapshot: { fresh: snapshotIsFresh(), revision: confirmedRevision, verifiedAt: lastConfirmedAt === null ? null : new Date(lastConfirmedAt).toISOString(), scopedCount: sharedRowsForRole() === null ? null : sharedRowsForRole().length },
                 local: localRequestSummary(), read: lastReadCheck, write: lastWriteCheck,
                 lastFailure: lastSyncFailure,
@@ -2059,7 +2033,6 @@
         }
 
         async function doSync() {
-            if (window.__AUTH && (!window.__AUTH.auth.currentUser || window.__AUTH.auth.currentUser.uid !== window.__AUTH.allowedUid)) return;
             if (!hasPendingChanges()) return;
             if (syncing) { syncAgain = true; return; }
             syncing = true;
@@ -2129,7 +2102,6 @@
         let polling = false;
 
         async function poll(force = false) {
-            if (window.__AUTH && (!window.__AUTH.auth.currentUser || window.__AUTH.auth.currentUser.uid !== window.__AUTH.allowedUid)) return;
             if (document.hidden || syncing || polling) return;
             if (hasPendingChanges()) { retrySync(); return; }
             if (fsState === 'up' && firestoreUnsubscribe && snapshotIsFresh() && !force) return;
@@ -2209,6 +2181,13 @@
 
         async function loadFromDb(db) {
             applyRemote(db, authoritativeReads.has(db));
+            if (!currentUser) {
+                try {
+                    const su = JSON.parse(sessionStorage.getItem('appointments_user') || 'null');
+                    const user = su && USERS.find(x => x.user === su.user);
+                    if (user) { currentUser = user; document.getElementById('login-overlay').style.display = 'none'; applyUser(); }
+                } catch (error) { console.warn('session restore failed'); }
+            }
         }
 
         async function connectGh() {
@@ -2232,7 +2211,6 @@
 
 
         function startFirestoreListener() {
-            if (window.__AUTH && (!window.__AUTH.auth.currentUser || window.__AUTH.auth.currentUser.uid !== window.__AUTH.allowedUid)) return;
             const FS = window.__FS;
             if (!FS || !FS.onSnapshot || firestoreUnsubscribe) return;
             try {
@@ -2286,7 +2264,6 @@
         }
 
         async function bootstrap() {
-            if (!currentUser || !window.__AUTH || !window.__AUTH.auth.currentUser || window.__AUTH.auth.currentUser.uid !== window.__AUTH.allowedUid) return;
             restoreLocalState();
             try {
                 const hash = location.hash || '';
@@ -2448,70 +2425,28 @@
             render();
         }
 
-        let firebaseLoginObserved = false;
-        let firebaseLoginBusy = false;
-        let firebaseBootstrapped = false;
-
-        function initializeFirebaseLogin() {
-            const service = window.__AUTH;
-            if (!service || firebaseLoginObserved) return;
-            firebaseLoginObserved = true;
-            service.observe(function (user) {
-                if (!user || user.uid !== service.allowedUid) {
-                    if (firestoreUnsubscribe) { firestoreUnsubscribe(); firestoreUnsubscribe = null; }
-                    serverSnapshotFresh = false;
-                    currentUser = null;
-                    document.getElementById('login-overlay').style.display = 'flex';
-                    // On session expiry, stop exposing cached rows in the DOM without erasing backups.
-                    if (tableBody) tableBody.innerHTML = '';
-                    const stats = document.getElementById('stats-grid');
-                    if (stats) stats.innerHTML = '';
-                    document.getElementById('user-box').style.display = 'none';
-                    return;
-                }
-                currentUser = { user: user.uid, name: 'مكتب المدير العام', role: 'admin', firebaseUid: user.uid };
-                sessionStorage.removeItem('appointments_user');
-                currentTab = 'active';
-                document.getElementById('login-overlay').style.display = 'none';
-                applyUser();
-                if (!firebaseBootstrapped) { firebaseBootstrapped = true; bootstrap(); }
-                else { render(); startFirestoreListener(); retrySyncNow(); }
-            });
-        }
-
-        async function doLogin() {
-            if (firebaseLoginBusy) return;
-            const errorBox = document.getElementById('login-error');
-            const email = document.getElementById('login-user').value.trim();
-            const passwordField = document.getElementById('login-pass');
-            const password = passwordField.value;
-            errorBox.textContent = '';
-            if (!window.__AUTH) { errorBox.textContent = 'لم تُحمّل خدمة تسجيل الدخول. تحقق من الشبكة ثم أعد تحميل الصفحة دون مسح بيانات المتصفح.'; return; }
-            if (!email || !password) { errorBox.textContent = 'أدخل بريد وكلمة مرور حساب Firebase، وليس الحسابات القديمة M1 أو M2.'; return; }
-            firebaseLoginBusy = true;
-            try {
-                await window.__AUTH.login(email, password);
-            } catch (error) {
-                const code = String(error.code || '');
-                if (code === 'auth/account-not-approved') errorBox.textContent = 'الحساب موثّق لكنه غير مصرّح له بقاعدة المواعيد الحالية.';
-                else if (code === 'auth/network-request-failed') errorBox.textContent = 'تعذّر الاتصال بخدمة تسجيل الدخول.';
-                else if (code === 'auth/too-many-requests') errorBox.textContent = 'محاولات كثيرة؛ انتظر قليلًا ثم أعد المحاولة.';
-                else if (code === 'auth/operation-not-allowed') errorBox.textContent = 'فعّل Email/Password في Firebase Authentication.';
-                else errorBox.textContent = 'تعذّر تسجيل الدخول. تحقق من بريد وكلمة مرور حساب Firebase.';
-            } finally {
-                passwordField.value = '';
-                firebaseLoginBusy = false;
+        function doLogin() {
+            const u = document.getElementById('login-user').value.trim();
+            const p = document.getElementById('login-pass').value.trim();
+            const found = USERS.find(x => x.user === u && x.pass === p);
+            if (!found) {
+                document.getElementById('login-error').textContent = 'اسم المستخدم أو كلمة المرور غير صحيحة';
+                return;
             }
+            currentUser = found;
+            currentTab = 'active';
+            // Retain only the username; resolve role/password from the existing user list on reload.
+            sessionStorage.setItem('appointments_user', JSON.stringify({ user: found.user }));
+            document.getElementById('login-overlay').style.display = 'none';
+            applyUser();
+            render();
         }
 
-        async function doLogout() {
+        function doLogout() {
             if (syncing) { alert('انتظر انتهاء محاولة المزامنة قبل تسجيل الخروج.'); return; }
             if (hasPendingChanges() && !persistSyncState()) { alert('تعذّر حفظ التغييرات محليًا. نزّل نسخة احتياطية قبل الخروج.'); return; }
-            try {
-                if (window.__AUTH) await window.__AUTH.logout();
-                sessionStorage.removeItem('appointments_user');
-                location.reload();
-            } catch (error) { alert('تعذّر تسجيل الخروج؛ أعد المحاولة.'); }
+            sessionStorage.removeItem('appointments_user');
+            location.reload();
         }
 
         function applyUser() {
@@ -3232,7 +3167,6 @@
 
         function render() {
             if (!tableBody) return;
-            if (window.__AUTH && !currentUser) { tableBody.innerHTML = ''; return; }
             renderPending = false;
             renderScheduled = false;
             const list = getFiltered();
@@ -4427,7 +4361,7 @@ ${doc.innerHTML}
             if (e.key === 'Enter') { e.preventDefault(); connectGh(); }
         });
 
-        window.addEventListener('firebase-ready', initializeFirebaseLogin);
+        window.addEventListener('firebase-ready', function () { startFirestoreListener(); retrySyncNow(); });
         window.addEventListener('online', retrySyncNow);
         window.addEventListener('offline', function () {
             serverSnapshotFresh = false;
@@ -4442,7 +4376,7 @@ ${doc.innerHTML}
             if (hasPendingChanges() && !persistSyncState()) { event.preventDefault(); event.returnValue = ''; }
         });
         document.getElementById('year').textContent = new Date().getFullYear();
-        initializeFirebaseLogin();
+        bootstrap();
     </script>
 <!--
   ══════════════════════════════════════════════════════════════════════════════

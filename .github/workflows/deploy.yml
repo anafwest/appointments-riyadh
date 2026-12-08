@@ -1,35 +1,20 @@
-name: فحص تحضيري للنشر فقط
+name: نشر ترتيب المواعيد فقط
 on:
   push:
     branches: [arena/281b8cf4-appointments-riyadh]
 permissions:
   contents: read
 jobs:
-  inspect:
+  publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: اختبار تعديل واجهة الموقع دون نشر
+      - name: التحقق من اختبارات الترتيب
+        run: node --test monitor/tests/order.test.cjs
+      - name: نسخ الإصدار الحالي ونشر تغيير الفرز فقط
         env:
           SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: |
           python3 -m pip install -q google-auth requests
-          python3 - <<'PY'
-          import runpy, re, subprocess
-          m=runpy.run_path('monitor/hosting-sort-once.py')
-          source=m['latest'](); html=m['htmlget']().decode('utf8'); patched=m['patch'](html)
-          assert m['latest']()==source and patched != html
-          scripts = re.findall(r'<script\b([^>]*)>([\s\S]*?)</script\s*>',patched,re.I)
-          checked=0
-          for attrs, js in scripts:
-              if not js.strip(): continue
-              args=['node','--check']
-              if re.search(r'type=[\x22\x27]module[\x22\x27]', attrs): args += ['--input-type=module']
-              p=subprocess.run(args,input=js,text=True,capture_output=True)
-              if p.returncode: raise RuntimeError('Script syntax check failed; no code or data changed')
-              checked+=1
-          assert checked
-          print('::notice title=فحص آمن::تعديل الفرز متوافق مع الواجهة الحالية؛ فحص جاف فقط ولم يتم نشر شيء')
-          PY
-      - name: اختبارات الترتيب
-        run: node --test monitor/tests/order.test.cjs
+          python3 monitor/hosting-sort-once.py

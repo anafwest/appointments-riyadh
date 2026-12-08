@@ -1,31 +1,49 @@
-name: تحقق من نشر الترتيب
+name: نشر الموقع على Firebase Hosting
+
 on:
   push:
-    branches: [arena/281b8cf4-appointments-riyadh]
+    branches: [main]
+  workflow_dispatch:
+
 permissions:
   contents: read
+  checks: write
+
 jobs:
-  verify:
+  deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: تحقق من الواجهة المنشورة دون تعديل
+
+      - name: التحقق من إعدادات النشر
+        id: check
         env:
           SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          CI_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
         run: |
-          python3 -m pip install -q google-auth requests
-          python3 - <<'PY'
-          import runpy, urllib.request
-          m=runpy.run_path('monitor/hosting-sort-once.py')
-          version=m['latest'](); files=m['files'](version)
-          assert '/index.html' in files
-          for path in ('', '?sort-verification=1'):
-              req=urllib.request.Request('https://anafwest-appointments.web.app/'+path,headers={'Cache-Control':'no-cache', 'Pragma':'no-cache'})
-              with urllib.request.urlopen(req,timeout=30) as r: text=r.read().decode('utf8')
-              checks=[
-                  'function appointmentDateTime(a)' in text,
-                  'return sortAppointmentsNewestFirst(scoped().filter(a => {' in text,
-                  'return sortAppointmentsNewestFirst(list.filter(a => !isDone(a)));' in text,
-                  'return sortAppointmentsNewestFirst(roleAll());' in text]
-              print('::notice title=فحص الموقع::cache_variant='+('bypass' if path else 'root')+' marker_checks='+','.join(str(x).lower() for x in checks))
-          PY
+          if [ -n "$SA_JSON" ]; then
+            echo "mode=sa" >> "$GITHUB_OUTPUT"
+          elif [ -n "$CI_TOKEN" ]; then
+            echo "mode=token" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::لم يتم النشر إلى anafwest-appointments.web.app: أضف بيانات اعتماد النشر إلى GitHub Actions Secrets، ثم أعد التشغيل. نجاح GitHub Pages لا يعني نشر Firebase Hosting. لا تضع المفاتيح في الصفحة أو المحادثة."
+            exit 1
+          fi
+
+      - name: النشر بحساب الخدمة (FIREBASE_SERVICE_ACCOUNT)
+        if: steps.check.outputs.mode == 'sa'
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          projectId: anafwest-appointments
+          channelId: live
+
+      - name: النشر برمز CI (FIREBASE_TOKEN)
+        if: steps.check.outputs.mode == 'token'
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+        run: |
+          npm install -g firebase-tools
+          firebase deploy --only hosting --non-interactive --no-clipboard --token "$FIREBASE_TOKEN"

@@ -3367,17 +3367,38 @@
             }[c]));
         }
 
+        // Display order only: never sort the stored appointments array in place.
+        function appointmentDateTime(a) {
+            const date = a && a.date;
+            if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+            const midnight = Date.parse(date + 'T00:00:00Z');
+            if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== date) return null;
+            const time = a && a.time;
+            if (typeof time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return midnight;
+            const parts = time.split(':');
+            return midnight + (Number(parts[0]) * 60 + Number(parts[1])) * 60000;
+        }
+
+        function sortAppointmentsNewestFirst(list) {
+            return list.map((appointment, index) => ({ appointment, index, time: appointmentDateTime(appointment) }))
+                .sort((a, b) => {
+                    if (a.time === null) return b.time === null ? a.index - b.index : 1;
+                    if (b.time === null) return -1;
+                    return (b.time - a.time) || (a.index - b.index);
+                }).map(item => item.appointment);
+        }
+
         function getFiltered() {
             const q = searchInput.value.trim().toLowerCase();
             const candidates = pendingOnly ? roleAll().filter(isLocalRequest) : scoped();
-            return candidates.filter(a => {
+            return sortAppointmentsNewestFirst(candidates.filter(a => {
                 const matchQ = !q ||
                     String(a.number == null ? '' : a.number).toLowerCase().includes(q) ||
                     String(a.name == null ? '' : a.name).toLowerCase().includes(q) ||
                     String(a.subject == null ? '' : a.subject).toLowerCase().includes(q) ||
                     String(a.date == null ? '' : a.date).includes(q);
                 return matchQ;
-            });
+            }));
         }
 
         function render() {
@@ -3669,11 +3690,7 @@
         }
 
         function activeAppts(list) {
-            return list.filter(a => !isDone(a)).sort(function (x, y) {
-                const dx = (x.date || '') + 'T' + (x.time || '');
-                const dy = (y.date || '') + 'T' + (y.time || '');
-                return dx < dy ? -1 : (dx > dy ? 1 : 0);
-            });
+            return sortAppointmentsNewestFirst(list.filter(a => !isDone(a)));
         }
 
         function alertGroups() {
@@ -3717,7 +3734,7 @@
             note.style.display = ready ? 'none' : 'block';
             note.textContent = 'خدمة الإيميل غير مفعّلة بعد — من الإعدادات ← تبويب «التنبيهات» ضع المفاتيح الثلاثة من EmailJS لتفعيل الإرسال.';
             document.getElementById('alerts-sub').textContent = 'مجموعات التنبيه: ' + ALERT_GROUPS.length +
-                ' — ترتيب المواعيد حسب التاريخ';
+                ' — ترتيب الطلبات من الأحدث إلى الأقدم';
             document.getElementById('alerts-list').innerHTML = ALERT_GROUPS.map(function (g, i) {
                 const waNums = groupWaNums(g);
                 return '<div class="alert-row">' +
@@ -4048,13 +4065,7 @@
         }
 
         function registerRows() {
-            const list = roleAll().slice();
-            list.sort(function (x, y) {
-                const dx = (x.date || '') + 'T' + (x.time || '');
-                const dy = (y.date || '') + 'T' + (y.time || '');
-                return dx < dy ? -1 : (dx > dy ? 1 : 0);
-            });
-            return list;
+            return sortAppointmentsNewestFirst(roleAll());
         }
 
         function openRegister() {

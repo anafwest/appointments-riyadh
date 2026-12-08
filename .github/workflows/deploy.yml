@@ -8,25 +8,28 @@ jobs:
   inspect:
     runs-on: ubuntu-latest
     steps:
-      - name: فحص صلاحية النشر وبنية الفرز
+      - uses: actions/checkout@v4
+      - name: اختبار تعديل واجهة الموقع دون نشر
         env:
           SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: |
           python3 -m pip install -q google-auth requests
           python3 - <<'PY'
-          import json, urllib.request, re
-          import google.auth.transport.requests
-          from google.oauth2 import service_account
-          from os import environ
-          creds = service_account.Credentials.from_service_account_info(json.loads(environ['SA_JSON']), scopes=['https://www.googleapis.com/auth/firebase.hosting'])
-          creds.refresh(google.auth.transport.requests.Request())
-          req = urllib.request.Request('https://firebasehosting.googleapis.com/v1beta1/sites/anafwest-appointments/channels/live/releases?pageSize=1', headers={'Authorization': 'Bearer ' + creds.token})
-          with urllib.request.urlopen(req, timeout=20) as r: release = json.load(r)['releases'][0]
-          print('::notice title=صلاحية النشر::قراءة إعدادات Hosting نجحت')
-          with urllib.request.urlopen('https://anafwest-appointments.web.app/', timeout=25) as r: live=r.read().decode('utf8')
-          for name in ['getFiltered','activeAppts','registerRows']:
-              m = re.search(r'function\s+' + name + r'\s*\([^)]*\)\s*\{([\s\S]*?)\n\s*\}', live)
-              if not m or len(m.group(0)) > 1800: print('::notice title=' + name + '::NOT_FOUND_OR_COMPLEX'); continue
-              text = m.group(0).replace('%','%25').replace('\r','').replace('\n','%0A')
-              print('::notice title=' + name + '::' + text)
+          import runpy, re, subprocess
+          m=runpy.run_path('monitor/hosting-sort-once.py')
+          source=m['latest'](); html=m['htmlget']().decode('utf8'); patched=m['patch'](html)
+          assert m['latest']()==source and patched != html
+          scripts = re.findall(r'<script\b([^>]*)>([\s\S]*?)</script\s*>',patched,re.I)
+          checked=0
+          for attrs, js in scripts:
+              if not js.strip(): continue
+              args=['node','--check']
+              if re.search(r'type=[\x22\x27]module[\x22\x27]', attrs): args += ['--input-type=module']
+              p=subprocess.run(args,input=js,text=True,capture_output=True)
+              if p.returncode: raise RuntimeError('Script syntax check failed; no code or data changed')
+              checked+=1
+          assert checked
+          print('::notice title=فحص آمن::تعديل الفرز متوافق مع الواجهة الحالية؛ فحص جاف فقط ولم يتم نشر شيء')
           PY
+      - name: اختبارات الترتيب
+        run: node --test monitor/tests/order.test.cjs

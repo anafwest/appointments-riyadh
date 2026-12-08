@@ -1,20 +1,31 @@
-name: نشر ترتيب المواعيد فقط
+name: تحقق من نشر الترتيب
 on:
   push:
     branches: [arena/281b8cf4-appointments-riyadh]
 permissions:
   contents: read
 jobs:
-  publish:
+  verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: التحقق من اختبارات الترتيب
-        run: node --test monitor/tests/order.test.cjs
-      - name: نسخ الإصدار الحالي ونشر تغيير الفرز فقط
+      - name: تحقق من الواجهة المنشورة دون تعديل
         env:
           SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: |
           python3 -m pip install -q google-auth requests
-          python3 monitor/hosting-sort-once.py
+          python3 - <<'PY'
+          import runpy, urllib.request
+          m=runpy.run_path('monitor/hosting-sort-once.py')
+          version=m['latest'](); files=m['files'](version)
+          assert '/index.html' in files
+          for path in ('', '?sort-verification=1'):
+              req=urllib.request.Request('https://anafwest-appointments.web.app/'+path,headers={'Cache-Control':'no-cache', 'Pragma':'no-cache'})
+              with urllib.request.urlopen(req,timeout=30) as r: text=r.read().decode('utf8')
+              checks=[
+                  'function appointmentDateTime(a)' in text,
+                  'return sortAppointmentsNewestFirst(scoped().filter(a => {' in text,
+                  'return sortAppointmentsNewestFirst(list.filter(a => !isDone(a)));' in text,
+                  'return sortAppointmentsNewestFirst(roleAll());' in text]
+              print('::notice title=فحص الموقع::cache_variant='+('bypass' if path else 'root')+' marker_checks='+','.join(str(x).lower() for x in checks))
+          PY

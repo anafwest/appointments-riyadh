@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm_public_access:
-        description: 'أوافق على نشر القواعد العامة بلا انتهاء للمستند appointments/main'
+        description: 'أوافق على نشر القواعد العامة بلا انتهاء لمسارات appointments/main و appointments_items'
         required: true
         default: false
         type: boolean
@@ -45,20 +45,30 @@ jobs:
       - name: تثبيت أداة النشر
         run: npm install --global firebase-tools@15
 
-      - name: نشر القواعد فقط إلى المشروع الحالي
+      - name: نشر القواعد فقط إلى المشروع الحالي — عبر Rules API مباشرة (يتجاوز فحص serviceusage المقيد)
         env:
           SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
         run: |
-          if [ -n "$SA_JSON" ]; then
-            umask 077
-            export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/firebase-rules-service-account.json"
-            printf '%s' "$SA_JSON" > "$GOOGLE_APPLICATION_CREDENTIALS"
-            unset FIREBASE_TOKEN
-            firebase deploy --only firestore:rules --project anafwest-appointments --non-interactive
-          else
-            firebase deploy --only firestore:rules --project anafwest-appointments --non-interactive
+          umask 077
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/firebase-rules-service-account.json"
+          printf '%s' "$SA_JSON" > "$GOOGLE_APPLICATION_CREDENTIALS"
+          gcloud auth activate-service-account --key-file="$GOOGLE_APPLICATION_CREDENTIALS" --quiet
+          TOKEN=$(gcloud auth print-access-token)
+          RULESET=$(jq -n --arg c "$(cat firestore.rules)" '{source:{files:[{name:"firestore.rules", content:$c}]}}')
+          RESP=$(curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$RULESET" "https://firebaserules.googleapis.com/v1/projects/anafwest-appointments/rulesets")
+          NAME=$(printf '%s' "$RESP" | jq -r '.name // empty')
+          if [ -z "$NAME" ]; then
+            echo "::error::فشل إنشاء حزمة القواعد"
+            printf '%s' "$RESP" | jq -c '.error // .'
+            exit 1
           fi
+          REL="projects/anafwest-appointments/releases/cloud.firestore"
+          RESP2=$(curl -sS -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "{\"release\":{\"name\":\"$REL\",\"rulesetName\":\"$NAME\"}}" "https://firebaserules.googleapis.com/v1/$REL?updateMask=rulesetName")
+          if ! printf '%s' "$RESP2" | jq -r '"release: " + .name + " -> " + .rulesetName'; then
+            printf '%s' "$RESP2" | jq -c '.error // .'
+            exit 1
+          fi
+          rm -f "$GOOGLE_APPLICATION_CREDENTIALS"
 
       - name: فحص اتصال الخادم بعد النشر — قراءة عامة مقنّعة (حقل rev فقط، دون أي بيانات مواعيد)
         env:

@@ -6,7 +6,7 @@
     <title>أمانة منطقة الرياض - نظام إدارة المواعيد</title>
     <script type="module">
         import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.13.1/firebase-app.js';
-        import { getFirestore, doc, getDoc, getDocFromServer, setDoc, onSnapshot, runTransaction } from 'https://www.gstatic.com/firebasejs/10.13.1/firebase-firestore.js';
+        import { getFirestore, doc, getDoc, getDocFromServer, setDoc, onSnapshot, runTransaction, collection, getDocs, getDocsFromServer } from 'https://www.gstatic.com/firebasejs/10.13.1/firebase-firestore.js';
         const firebaseConfig = {
             apiKey: "AIzaSyCnyHc6EEk74CpVqS23QkUbsqR-TEy6R3o",
             authDomain: "anafwest-appointments.firebaseapp.com",
@@ -19,7 +19,8 @@
         const app = initializeApp(firebaseConfig);
         const dbFirestore = getFirestore(app);
         const docRef = doc(dbFirestore, 'appointments', 'main');
-        window.__FS = { dbFirestore, docRef, getDoc, getDocFromServer, setDoc, onSnapshot, runTransaction };
+        const itemsCol = collection(dbFirestore, 'appointments_items');
+        window.__FS = { dbFirestore, docRef, itemsCol, doc, getDoc, getDocFromServer, setDoc, onSnapshot, runTransaction, getDocs, getDocsFromServer };
         window.dispatchEvent(new Event('firebase-ready'));
     </script>
 
@@ -673,7 +674,7 @@
         #sync-status:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
         #sync-message { flex: 1 1 260px; }
         #sync-status[data-state="saved"] { background: #edf7f0; color: #006a46; border-color: #9bc9af; }
-        #sync-status[data-state="error"] { background: #fff1ef; color: #9b2c20; border-color: #dfaaa2; }
+        #sync-status[data-state="error"], #sync-status[data-state="readonly"] { background: #fff1ef; color: #9b2c20; border: 2px solid #d98b82; font-weight: 700; font-size: .95rem; }
         #sync-status button { padding: 5px 10px; font: inherit; }
         #sync-diagnostic-details { flex-basis: 100%; }
         #sync-diagnostic-output { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; max-height: 280px; overflow: auto; }
@@ -1518,6 +1519,7 @@
         let lastSyncFailure = null;
         let lastReadCheck = null;
         let lastWriteCheck = null;
+        const SYNC_BUILD = 'items-v2-2026-12-11';
 
         function ghHeaders() {
             const h = { 'Accept': 'application/vnd.github+json' };
@@ -1542,20 +1544,36 @@
             return db;
         }
 
+        function composeItems(db2, itemsSnap) {
+            const items = [];
+            itemsSnap.forEach(function (d) { const v = d.data(); if (v && v.id != null) items.push(v); });
+            const seen = {};
+            items.forEach(function (a) { seen[String(a.id)] = true; });
+            // Rows still embedded in the shared document only fill gaps during migration.
+            (Array.isArray(db2.appointments) ? db2.appointments : []).forEach(function (a) {
+                if (a && a.id != null && !seen[String(a.id)]) items.push(a);
+            });
+            db2.appointments = items;
+            return normalizeDb(db2);
+        }
+
         async function ghGetDb(needFull) {
             const FS = window.__FS;
-            // Restore the original Firebase getDoc read path (server with SDK cache fallback).
+            // Every appointment is its own document; the shared document carries settings and the revision.
             // Keep an explicit distinction between cached and server-confirmed snapshots.
             const read = FS && (FS.getDoc || FS.getDocFromServer);
-            if (read) {
+            const readItems = FS && (FS.getDocs || FS.getDocsFromServer);
+            if (read && readItems && FS.itemsCol) {
                 try {
-                    const snap = await withTimeout(read.call(FS, FS.docRef), 8000);
+                    const pair = await withTimeout(Promise.all([read.call(FS, FS.docRef), readItems.call(FS, FS.itemsCol)]), 8000);
+                    const snap = pair[0], itemsSnap = pair[1];
                     if (snap.exists()) {
                         const data = snap.data();
                         const db2 = data.db || data;
-                        if (db2 && typeof db2 === 'object' && Array.isArray(db2.appointments)) {
-                            const result = normalizeDb(db2);
-                            const cached = snap.metadata && (snap.metadata.fromCache || snap.metadata.hasPendingWrites);
+                        if (db2 && typeof db2 === 'object') {
+                            const result = composeItems(db2, itemsSnap);
+                            const cached = (snap.metadata && (snap.metadata.fromCache || snap.metadata.hasPendingWrites))
+                                || (itemsSnap.metadata && itemsSnap.metadata.fromCache);
                             if (!cached) {
                                 fsState = 'up';
                                 lastReadCheck = { ok: true, at: new Date().toISOString() };
@@ -1590,6 +1608,22 @@
                 }
             } catch (e) {}
             throw new Error('تعذّر تحميل بيانات الخادم؛ ستبقى النسخة المحلية والتغييرات المعلّقة محفوظة إن توفرت.');
+        }
+
+        async function ghGetDbFromServer() {
+            const FS = window.__FS;
+            if (!FS || !FS.getDocFromServer || !FS.getDocsFromServer || !FS.itemsCol) throw Object.assign(new Error('Firebase unavailable'), { code: 'sdk-unavailable' });
+            const pair = await withTimeout(Promise.all([FS.getDocFromServer(FS.docRef), FS.getDocsFromServer(FS.itemsCol)]), 10000);
+            const snap = pair[0], itemsSnap = pair[1];
+            if (!snap.exists()) throw Object.assign(new Error('Missing database document'), { code: 'not-found' });
+            const data = snap.data();
+            const db2 = data.db || data;
+            if (!db2 || typeof db2 !== 'object') throw Object.assign(new Error('Invalid database'), { code: 'invalid-argument' });
+            const result = composeItems(db2, itemsSnap);
+            fsState = 'up';
+            lastReadCheck = { ok: true, at: new Date().toISOString() };
+            authoritativeReads.add(result);
+            return result;
         }
 
         let appointments = [];
@@ -1692,7 +1726,7 @@
         function syncDiagnosticReport() {
             // Deliberately exclude request IDs, names, credentials, signatures and server payloads.
             return {
-                version: 1, generatedAt: new Date().toISOString(), projectId: 'anafwest-appointments', syncMode: 'legacy-firebase',
+                version: 1, generatedAt: new Date().toISOString(), projectId: 'anafwest-appointments', syncMode: 'firestore-items-v2', build: SYNC_BUILD,
                 online: navigator.onLine !== false, sdkLoaded: !!window.__FS,
                 snapshot: { fresh: snapshotIsFresh(), revision: confirmedRevision, verifiedAt: lastConfirmedAt === null ? null : new Date(lastConfirmedAt).toISOString(), scopedCount: sharedRowsForRole() === null ? null : sharedRowsForRole().length },
                 local: localRequestSummary(), read: lastReadCheck, write: lastWriteCheck,
@@ -1711,12 +1745,7 @@
         async function checkServerConnection() {
             try {
                 const FS = window.__FS;
-                if (!FS || !FS.getDocFromServer) throw Object.assign(new Error('Firebase unavailable'), { code: 'sdk-unavailable' });
-                const snap = await withTimeout(FS.getDocFromServer(FS.docRef), 10000);
-                if (!snap.exists()) throw Object.assign(new Error('Missing database document'), { code: 'not-found' });
-                const data = snap.data();
-                const db = data.db || data;
-                if (!db || !Array.isArray(db.appointments)) throw Object.assign(new Error('Invalid database'), { code: 'invalid-argument' });
+                const db = await ghGetDbFromServer();
                 recordServerSnapshot(db);
                 lastReadCheck = { ok: true, at: new Date().toISOString() };
                 // Read-only diagnostic: do not call applyRemote, saveAppointments or scheduleSync here.
@@ -1757,7 +1786,7 @@
             else if (state === 'saved') text.textContent = 'تم تأكيد حفظ التغييرات على الخادم.';
             else if (state === 'ready') text.textContent = 'تمت قراءة أحدث بيانات الطلبات من الخادم.';
             else if (state === 'read-checked') text.textContent = 'نجحت قراءة الخادم فقط؛ هذا لا يؤكد قبول التغييرات المعلّقة أو صلاحية الكتابة.';
-            else if (state === 'readonly') text.textContent = 'تعذّر التحقق من أحدث بيانات Firebase؛ المعروض نسخة محلية أو احتياطية وقد لا يشمل جميع الطلبات. ' + (error ? syncErrorReason(error) : '');
+            else if (state === 'readonly') text.textContent = 'تنبيه: المعروض قد يكون قديمًا — تعذّر التحقق من أحدث بيانات الخادم؛ المعروض نسخة محلية أو احتياطية وقد لا يشمل جميع الطلبات. ' + (error ? syncErrorReason(error) : '');
             else {
                 const local = localCopySafe ? 'التغييرات محفوظة على هذا المتصفح، ولم يؤكد الخادم حفظها بعد. ' : 'لم يؤكد الخادم حفظ التغييرات بعد. ';
                 text.textContent = local + (state === 'saving' ? 'جارٍ المزامنة…' : syncErrorReason(error));
@@ -2221,15 +2250,33 @@
         async function ghPutDb(batch, message) {
             const FS = window.__FS;
             if (!FS || !FS.runTransaction) throw Object.assign(new Error('Firebase unavailable'), { code: 'sdk-unavailable' });
-            // The old synchronizer used ghPutDb for direct Firebase persistence.
-            // Re-read and merge atomically, never setDoc over a static/cached database.
+            // Every appointment is its own document: a save touches only its own rows, so one
+            // large attachment can no longer block the whole database at the document size ceiling.
+            batch.updates.forEach(function (a) {
+                if (new TextEncoder().encode(JSON.stringify(a)).length > 950000) {
+                    throw Object.assign(new Error('Attachment too large for a single appointment document'), { code: 'document-too-large' });
+                }
+            });
             return FS.runTransaction(FS.dbFirestore, async function (tx) {
                 const snap = await tx.get(FS.docRef);
                 const data = snap.exists() ? snap.data() : null;
                 const raw = data ? (data.db || data) : batch.seed;
-                if (!raw || !Array.isArray(raw.appointments)) throw Object.assign(new Error('Invalid server database'), { code: 'invalid-argument' });
+                if (!raw || typeof raw !== 'object') throw Object.assign(new Error('Invalid server database'), { code: 'invalid-argument' });
                 const server = normalizeDb(JSON.parse(JSON.stringify(raw)));
-                applyLocalTo(server, batch);
+                if (!Array.isArray(server.appointments)) server.appointments = [];
+                batch.updates.forEach(function (a) {
+                    tx.set(FS.doc(FS.dbFirestore, 'appointments_items', String(a.id)), a);
+                    delete server.deletedAppointments[a.id];
+                });
+                batch.deletes.forEach(function (id) {
+                    tx.delete(FS.doc(FS.dbFirestore, 'appointments_items', String(id)));
+                    // Explicit deletion receipt: a missing row alone is never evidence of intentional deletion.
+                    server.deletedAppointments[id] = batch.deletedAt;
+                });
+                if (batch.users !== null) server.users = batch.users;
+                if (batch.departments !== null) server.departments = batch.departments;
+                if (batch.meta !== null) server.meta = Object.assign({}, server.meta, batch.meta);
+                if (batch.wa !== null) server.wa = batch.wa;
                 server.rev = (Number(server.rev) || 0) + 1;
                 const payload = { db: server, updatedAt: Date.now(), message: message || 'تحديث بيانات المواعيد' };
                 if (new TextEncoder().encode(JSON.stringify(payload)).length > 950000) {
@@ -2243,6 +2290,17 @@
         async function doSync() {
             if (!hasPendingChanges()) return;
             if (syncing) { syncAgain = true; return; }
+            if (!SERVER_DB && Array.from(dirtyDeletes).some(function (id) { return LAST_SYNCED[id] !== undefined; })) {
+                // Deletions of server-acknowledged rows get a server-confirmed view first,
+                // never run on a stale snapshot.
+                try {
+                    applyRemote(await ghGetDbFromServer(), true);
+                } catch (confirmError) {
+                    setSyncStatus('readonly', confirmError);
+                    retrySync();
+                    return;
+                }
+            }
             syncing = true;
             let succeeded = false;
             persistSyncState();
@@ -2258,13 +2316,26 @@
                 slowTimer = setTimeout(function () {
                     setSyncStatus('error', { code: 'deadline-exceeded' });
                 }, 15000);
-                const committed = await ghPutDb(batch, 'تحديث بيانات المواعيد');
-                // Only the resolved server write acknowledges this captured batch.
-                adoptDb(committed, batch);
-                fsState = 'up'; lastSyncError = null; retryAttempt = 0; succeeded = true;
+                await ghPutDb(batch, 'تحديث بيانات المواعيد');
+                // Only a fresh server read after the commit acknowledges this captured batch.
+                let committed = null;
+                try {
+                    committed = await ghGetDbFromServer();
+                } catch (verifyError) {
+                    console.warn('post-commit verification failed', verifyError && verifyError.message);
+                }
+                fsState = 'up'; lastSyncError = null; succeeded = true;
                 lastWriteCheck = { ok: true, at: new Date().toISOString() };
-                if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
-                setSyncStatus(hasPendingChanges() ? 'pending' : 'saved');
+                if (committed) {
+                    adoptDb(committed, batch);
+                    retryAttempt = 0;
+                    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+                    setSyncStatus(hasPendingChanges() ? 'pending' : 'saved');
+                } else {
+                    // The write committed; only the confirmation read failed. Re-verify shortly.
+                    setSyncStatus('pending', Object.assign(new Error('verify'), { code: 'deadline-exceeded' }));
+                    retrySync();
+                }
             } catch (error) {
                 lastSyncError = error;
                 noteSyncFailure(error, 'write');
@@ -2282,7 +2353,7 @@
 
         function adoptDb(db, batch) {
             // Only acknowledge values actually sent, preserving edits/deletes made while awaiting the server.
-            batch.deletes.forEach(id => { if (!db.appointments.some(a => a.id === id)) dirtyDeletes.delete(id); });
+            batch.deletes.forEach(id => { if (!db.appointments.some(a => a.id === id && !(db.deletedAppointments || {})[a.id])) dirtyDeletes.delete(id); });
             if (batch.users !== null && JSON.stringify(USERS) === JSON.stringify(batch.users)) usersDirty = false;
             if (batch.departments !== null && JSON.stringify(DEPARTMENTS) === JSON.stringify(batch.departments)) deptsDirty = false;
             if (batch.meta !== null && JSON.stringify(META) === JSON.stringify(batch.meta)) metaDirty = false;
@@ -2417,10 +2488,13 @@
                     if (!snap.exists()) { if (hasPendingChanges()) scheduleSync(); return; }
                     const data = snap.data();
                     const db = data.db || data;
-                    if (!db || !Array.isArray(db.appointments) || syncing) return;
+                    if (!db || syncing) return;
                     if (SERVER_DB && (Number(db.rev) || 0) < LAST_REV) return;
-                    recordServerSnapshot(db);
-                    applyRemote(db, true);
+                    // Rows live in per-appointment documents; compose the full view from the server.
+                    ghGetDbFromServer().then(function (fresh) {
+                        recordServerSnapshot(fresh);
+                        applyRemote(fresh, true);
+                    }).catch(function (e) { console.warn('items fetch failed', e && e.message); });
                 }, (error) => {
                     fsState = 'down'; firestoreUnsubscribe = null;
                     lastSyncError = error;

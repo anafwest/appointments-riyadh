@@ -71,7 +71,7 @@ test('session restore resolves existing users, not roles supplied by sessionStor
 });
 test('no recovery UID, external worker dependency or Firebase-auth bootstrap gate remains', () => {
   assert.doesNotMatch(html, /__AUTH|firebase-auth\.js|auth-config\.json|workers\.dev|legacyLogin|initializeFirebaseLogin|z5zQ6Fs4bBQMyhktGXqQdFqVJMz1/);
-  assert.match(html, /window\.__FS = \{ dbFirestore, docRef, getDoc, getDocFromServer, setDoc, onSnapshot, runTransaction \}/);
+  assert.match(html, /window\.__FS = \{ dbFirestore, docRef, itemsCol, doc, getDoc, getDocFromServer, setDoc, onSnapshot, runTransaction, getDocs, getDocsFromServer \}/);
   assert.match(html, /bootstrap\(\);/);
   const config = JSON.parse(fs.readFileSync(path.join(root, 'firebase.json')));
   assert.equal(config.functions, undefined); assert.equal(config.firestore.rules, 'firestore.rules');

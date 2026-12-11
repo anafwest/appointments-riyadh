@@ -11,6 +11,9 @@ const digest = text => createHash('sha256').update(text).digest('hex');
 test('sync-only change leaves the entire interface and all downstream business/login code unchanged', () => {
   // items-v2-2026-12-11 intentionally changed two frozen-region lines: the Firebase SDK import/export
 // list (per-appointment documents) and the sync-status readonly styling (red stale-data banner).
-  assert.equal(digest(originalInterface.slice(0, originalInterface.indexOf('        const STORAGE_KEY ='))), '30c021fd8d3f128b54b2a40c25d5b615e46c0c14322d49188ec2be5533886feb');
-  assert.equal(digest(html.slice(html.indexOf('        function loadAppointments()'))), '1cedac2286272fe877ca3b6d461b9dcddcabb355e94ca7c1d672b52c46422e66');
+// staff-auth-lockdown-2026-12-11 additionally changed: auth bootstrap (Firebase email/password),
+// doLogin/doLogout (server-side sign-in), DEFAULT_USERS without passwords, and the users settings
+// table (password column removed). Business/sync logic below loadAppointments is untouched.
+  assert.equal(digest(originalInterface.slice(0, originalInterface.indexOf('        const STORAGE_KEY ='))), '9652478edff19cd9e5e48bc062fb87f7f21e200473b9ff31dc10f2568dc3a570');
+  assert.equal(digest(html.slice(html.indexOf('        function loadAppointments()'))), '20881fbd24ffb7481cde7cc279aaea5e810bb0a960f2b0a576a2dad827f8fa65');
 });

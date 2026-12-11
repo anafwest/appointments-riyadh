@@ -42,43 +42,21 @@ function setup(options = {}) {
   return { context, run, state, setRows, journal, storage, timers, elements };
 }
 function server(s, options = {}) {
-  // Mirrors the items-v2 architecture: a shared settings document plus one document per appointment.
   let data = clone(s); let writes = 0; let blindWrites = 0;
-  const items = new Map();
-  const mainSnap = () => ({ metadata: { fromCache: false, hasPendingWrites: false }, exists: () => data !== null, data: () => ({ db: clone(data) }) });
-  const itemsSnap = () => ({ metadata: { fromCache: false }, forEach(fn) { [...items.values()].forEach(v => fn({ data: () => clone(v) })); } });
   const api = {
-    dbFirestore: {}, docRef: {}, itemsCol: {},
-    doc(_db, col, id) { return { col, id: String(id) }; },
-    async getDoc() { return mainSnap(); },
-    async getDocFromServer() { return mainSnap(); },
-    async getDocs() { return itemsSnap(); },
-    async getDocsFromServer() { return itemsSnap(); },
+    dbFirestore: {}, docRef: {},
     async runTransaction(_db, work) {
       let next;
-      const stagedItems = new Map(); const stagedDeletes = new Set();
-      const tx = {
-        async get() { return { exists: () => data !== null, data: () => ({ db: clone(data) }) }; },
-        set(ref, payload) { if (ref && ref.col === 'appointments_items') stagedItems.set(ref.id, clone(payload)); else next = clone(payload.db); },
-        delete(ref) { if (ref && ref.col === 'appointments_items') stagedDeletes.add(ref.id); }
-      };
+      const tx = { async get() { return { exists: () => data !== null, data: () => ({ db: clone(data) }) }; }, set(_ref, payload) { next = clone(payload.db); } };
       const result = await work(tx);
       if (options.beforeCommit) await options.beforeCommit();
       if (options.failure) throw Object.assign(new Error('rejected'), { code: options.failure });
-      stagedItems.forEach((v, k) => items.set(k, v)); stagedDeletes.forEach(k => items.delete(k));
       data = next; writes++;
       return result;
     },
     async setDoc() { blindWrites++; }
   };
-  const composed = () => {
-    const d = clone(data) || { rev: 0, users: [], departments: [], meta: {} };
-    const seen = new Set([...items.keys()]);
-    d.appointments = [...items.values()].map(clone).concat((Array.isArray(d.appointments) ? d.appointments : []).filter(a => a && !seen.has(String(a.id))));
-    return d;
-  };
-  const visible = () => { const d = composed(); return d.appointments.filter(a => !(d.deletedAppointments || {})[a.id]); };
-  return { api, data: composed, visible, writes: () => writes, blindWrites: () => blindWrites };
+  return { api, data: () => clone(data), writes: () => writes, blindWrites: () => blindWrites };
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
@@ -133,7 +111,7 @@ test('deletions survive reload and backups cannot resurrect a deleted appointmen
   const b = setup({ storage: s.storage }); b.run('restoreLocalState(); applyRemote({appointments:[{id:1}],rev:3},true);');
   assert.equal(b.state().appointments.length, 0); assert.deepEqual(b.state().dirtyDeletes, [1]);
   const remote = server(db([{ id: 1 }])); b.context.window.__FS = remote.api; await b.run('doSync()');
-  assert.equal(remote.visible().length, 0); assert.deepEqual(b.state().dirtyDeletes, []);
+  assert.equal(remote.data().appointments.length, 0); assert.deepEqual(b.state().dirtyDeletes, []);
   const c = setup({ storage: b.storage }); c.run('restoreLocalState();'); assert.equal(c.state().appointments.length, 0);
 });
 test('deleting a not-yet-acknowledged addition during write is not undone by acknowledgement', async () => {
@@ -142,7 +120,7 @@ test('deleting a not-yet-acknowledged addition during write is not undone by ack
   s.run('appointments=[{id:1}];saveAppointments(appointments);'); const p = s.run('doSync()'); await tick();
   s.run('appointments=[];saveAppointments(appointments);'); release(); await p;
   assert.equal(s.state().appointments.length, 0); assert.deepEqual(s.state().dirtyDeletes, [1]);
-  await s.run('doSync()'); assert.equal(remote.visible().length, 0);
+  await s.run('doSync()'); assert.equal(remote.data().appointments.length, 0);
 });
 test('static db.json cannot roll back an authoritative Firestore read', () => {
   const s = setup(); s.run('applyRemote({appointments:[{id:1,name:"live"}],rev:2},true);applyRemote({appointments:[{id:1,name:"stale"},{id:2}],rev:99},false);');
@@ -181,17 +159,12 @@ test('settings dirty flags and edits survive reload and concurrent acknowledgeme
 });
 test('SDK retry uses immutable captured input instead of silently acknowledging later additions', async () => {
   const s = setup(); let setCount = 0;
-  s.context.window.__FS = {
-    itemsCol: {}, doc(_d, col, id) { return { col, id: String(id) }; },
-    async runTransaction(_db, work) {
-      const tx = { async get() { return { exists: () => true, data: () => ({ db: db() }) }; }, set() { setCount++; }, delete() {} };
-      await work(tx); s.run('appointments.push({id:2});saveAppointments(appointments);'); return work(tx);
-    },
-    async getDocFromServer() { return { exists: () => true, data: () => ({ db: db([], 2) }) }; },
-    async getDocsFromServer() { return { metadata: { fromCache: false }, forEach(fn) { [{ id: 1 }].forEach(v => fn({ data: () => v })); } }; }
-  };
+  s.context.window.__FS = { async runTransaction(_db, work) {
+    const tx = { async get() { return { exists: () => true, data: () => ({ db: db() }) }; }, set() { setCount++; } };
+    await work(tx); s.run('appointments.push({id:2});saveAppointments(appointments);'); return work(tx);
+  } };
   s.run('appointments=[{id:1}];saveAppointments(appointments);'); await s.run('doSync()');
-  assert.equal(setCount, 4); assert.deepEqual(s.state().dirtyIds, [2]);
+  assert.equal(setCount, 2); assert.deepEqual(s.state().dirtyIds, [2]);
 });
 test('a slow transaction cannot overlap a retry or overwrite a newer write later', async () => {
   let release; const gate = new Promise(resolve => { release = resolve; });
@@ -201,20 +174,14 @@ test('a slow transaction cannot overlap a retry or overwrite a newer write later
   assert.equal(s.state().syncing, true); await s.run('doSync()'); assert.equal(remote.writes(), 0);
   release(); await p; assert.equal(remote.writes(), 1); assert.equal(s.journal().pending.length, 0);
 });
-test('listener ignores cached and locally pending snapshots', async () => {
+test('listener ignores cached and locally pending snapshots', () => {
   const s = setup(); let notify;
-  s.context.window.__FS = {
-    itemsCol: {}, onSnapshot(_ref, options, cb) { notify = cb; return () => {}; },
-    async getDocFromServer() { return { exists: () => true, data: () => ({ db: db([{ id: 9 }]) }) }; },
-    async getDocsFromServer() { return { metadata: { fromCache: false }, forEach() {} }; }
-  };
+  s.context.window.__FS = { onSnapshot(_ref, options, cb) { notify = cb; return () => {}; } };
   s.run('startFirestoreListener();');
   const snap = metadata => ({ metadata, exists: () => true, data: () => ({ db: db([{ id: 9 }]) }) });
   notify(snap({ fromCache: true })); assert.equal(s.state().appointments.length, 0);
   notify(snap({ hasPendingWrites: true })); assert.equal(s.state().appointments.length, 0);
-  notify(snap({ fromCache: false, hasPendingWrites: false }));
-  await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve));
-  assert.equal(s.state().appointments[0].id, 9);
+  notify(snap({ fromCache: false, hasPendingWrites: false })); assert.equal(s.state().appointments[0].id, 9);
 });
 test('oversized document remains queued with actionable status instead of losing appointments', async () => {
   const s = setup(); const remote = server(db()); s.context.window.__FS = remote.api;
@@ -271,7 +238,7 @@ test('an explicit remote deletion receipt removes a clean cached row and prevent
 test('deletion transactions write a receipt rather than silently dropping a record', async () => {
   const s = setup(); s.setRows([{ id: 1 }]); const remote = server(db([{ id: 1 }])); s.context.window.__FS = remote.api;
   s.run('appointments=[];saveAppointments(appointments);'); await s.run('doSync()');
-  assert.equal(remote.visible().length, 0); assert.equal(typeof remote.data().deletedAppointments['1'], 'number');
+  assert.equal(remote.data().appointments.length, 0); assert.equal(typeof remote.data().deletedAppointments['1'], 'number');
 });
 
 function rows(count, start = 1) {
@@ -359,7 +326,7 @@ test('storage reconciliation discovers another tabs new pending appointment with
 });
 test('retry with no dirty records actively rereads the server even if a listener already exists', async () => {
   const s = setup(); let reads = 0;
-  s.context.window.__FS = { itemsCol: {}, onSnapshot() { return () => {}; }, async getDocFromServer() { reads++; return { exists: () => true, data: () => ({ db: db(rows(111), 3) }) }; }, async getDocs() { return { metadata: { fromCache: false }, forEach() {} }; } };
+  s.context.window.__FS = { onSnapshot() { return () => {}; }, async getDocFromServer() { reads++; return { exists: () => true, data: () => ({ db: db(rows(111), 3) }) }; } };
   s.run('fsState="up";startFirestoreListener();retrySyncNow();'); await tick();
   assert.equal(reads, 1); assert.equal(s.state().appointments.length, 111);
 });
@@ -429,7 +396,7 @@ test('department shared metrics remain scoped to the department, not all cached 
 });
 test('read-only server diagnostic performs no writes and does not claim write permission', async () => {
   const s = setup({ context: { currentUser: { role: 'admin' } } }); let writes = 0;
-  s.context.window.__FS = { itemsCol: {}, async getDocFromServer() { return { exists: () => true, data: () => ({ db: db(rows(111)) }) }; }, async getDocsFromServer() { return { metadata: { fromCache: false }, forEach() {} }; }, async runTransaction() { writes++; } };
+  s.context.window.__FS = { async getDocFromServer() { return { exists: () => true, data: () => ({ db: db(rows(111)) }) }; }, async runTransaction() { writes++; } };
   s.run('appointments=[{id:112,name:"not uploaded"}];saveAppointments(appointments);');
   await s.run('checkServerConnection()');
   assert.equal(writes, 0); assert.equal(s.state().dirtyIds.length, 1);
@@ -453,7 +420,7 @@ test('diagnostic reports contain no appointment fields, tokens, raw error messag
 test('missing SDK and missing database are distinguished by the read diagnostic', async () => {
   const s = setup(); await s.run('checkServerConnection()');
   assert.equal(s.run('lastReadCheck.code'), 'sdk-unavailable');
-  s.context.window.__FS = { itemsCol: {}, async getDocFromServer() { return { exists: () => false }; }, async getDocsFromServer() { return { metadata: {}, forEach() {} }; } };
+  s.context.window.__FS = { async getDocFromServer() { return { exists: () => false }; } };
   await s.run('checkServerConnection()'); assert.equal(s.run('lastReadCheck.code'), 'not-found');
 });
 test('offline status labels the last confirmed count stale and never folds in local additions', () => {
@@ -472,26 +439,22 @@ test('a new verified read can replace a stale cached revision after a server res
   assert.equal(s.run('confirmedRevision'), 2); assert.equal(s.run('sharedRowsForRole().length'), 2);
 });
 
-test('items reader prefers original getDoc API and verifies a server snapshot', async () => {
+test('legacy synchronizer prefers original getDoc API and verifies a server snapshot', async () => {
   const s = setup(); let reads = 0;
   s.context.window.__FS = {
-    itemsCol: {},
-    async getDoc() { reads++; return { metadata: { fromCache: false, hasPendingWrites: false }, exists: () => true, data: () => ({ db: db([], 8) }) }; },
-    async getDocFromServer() { throw new Error('ordinary read should use getDoc'); },
-    async getDocs() { return { metadata: { fromCache: false }, forEach(fn) { rows(111).forEach(v => fn({ data: () => v })); } }; }
+    async getDoc() { reads++; return { metadata: { fromCache: false, hasPendingWrites: false }, exists: () => true, data: () => ({ db: db(rows(111), 8) }) }; },
+    async getDocFromServer() { throw new Error('ordinary legacy read should use getDoc'); }
   };
   const result = await s.run('ghGetDb(true)'); s.context.result = result;
   assert.equal(reads, 1); assert.equal(s.run('authoritativeReads.has(result)'), true);
   s.run('applyRemote(result, authoritativeReads.has(result))');
   assert.equal(s.run('syncDiagnosticReport().snapshot.scopedCount'), 111);
-  assert.equal(s.run('syncDiagnosticReport().syncMode'), 'firestore-items-v2');
+  assert.equal(s.run('syncDiagnosticReport().syncMode'), 'legacy-firebase');
 });
 test('legacy SDK cache and pending local snapshots are never reported as server confirmation', async () => {
   for (const metadata of [{ fromCache: true, hasPendingWrites: false }, { fromCache: false, hasPendingWrites: true }]) {
     const s = setup(); s.context.window.__FS = {
-      itemsCol: {},
-      async getDoc() { return { metadata, exists: () => true, data: () => ({ db: db([]) }) }; },
-      async getDocs() { return { metadata: { fromCache: metadata.fromCache }, forEach(fn) { rows(110).forEach(v => fn({ data: () => v })); } }; }
+      async getDoc() { return { metadata, exists: () => true, data: () => ({ db: db(rows(110)) }) }; }
     };
     s.run('appointments = [{id: 111, name: "pending"}]; saveAppointments(appointments)');
     const result = await s.run('ghGetDb(true)'); s.context.result = result;
@@ -504,10 +467,10 @@ test('legacy SDK cache and pending local snapshots are never reported as server 
 });
 test('legacy reader retries Firebase after a previous failure instead of staying on db.json', async () => {
   const s = setup(); let reads = 0;
-  s.context.window.__FS = { itemsCol: {}, async getDoc() {
+  s.context.window.__FS = { async getDoc() {
     reads++; if (reads === 1) throw Object.assign(new Error('denied'), { code: 'permission-denied' });
-    return { metadata: { fromCache: false, hasPendingWrites: false }, exists: () => true, data: () => ({ db: db([]) }) };
-  }, async getDocs() { return { metadata: { fromCache: false }, forEach(fn) { rows(111).forEach(v => fn({ data: () => v })); } }; } };
+    return { metadata: { fromCache: false, hasPendingWrites: false }, exists: () => true, data: () => ({ db: db(rows(111)) }) };
+  } };
   s.context.fetch = async () => ({ ok: true, text: async () => JSON.stringify(db(rows(106))) });
   s.context.fallback = await s.run('ghGetDb(true)'); assert.equal(s.run('authoritativeReads.has(fallback)'), false);
   s.context.live = await s.run('ghGetDb(true)'); assert.equal(s.run('authoritativeReads.has(live)'), true);

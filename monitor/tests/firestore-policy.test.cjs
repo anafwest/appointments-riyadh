@@ -19,13 +19,6 @@ test('policy denies document deletion/listing and checks the current writer enve
   assert.match(code, /request\.resource\.data\.db\.rev is int/);
   assert.doesNotMatch(code, /allow (?:read|write|read, write): if true/);
 });
-test('per-appointment documents keep the same owner-approved public posture with basic shape checks', () => {
-  assert.match(code, /match \/appointments_items\/\{itemId\}\s*\{/);
-  assert.match(code, /allow get, list: if true;/);
-  assert.match(code, /request\.resource\.data\.date is string/);
-  assert.match(code, /allow delete: if true;/);
-});
-
 test('rules are wired for explicit deployment but never exposed by Hosting or automatically deployed by its workflow', () => {
   const config = JSON.parse(fs.readFileSync(path.join(root, 'firebase.json'), 'utf8'));
   assert.equal(config.firestore.rules, 'firestore.rules');

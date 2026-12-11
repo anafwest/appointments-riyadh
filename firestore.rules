@@ -10,14 +10,6 @@ service cloud.firestore {
         && request.resource.data.db.rev is int;
       allow list, delete: if false;
     }
-    // One document per appointment (items-v2, 2026-12-11): removes the single-document
-    // size ceiling that rejected saves. Same owner-approved public posture as appointments/main.
-    match /appointments_items/{itemId} {
-      allow get, list: if true;
-      allow create, update: if (request.resource.data.id is int || request.resource.data.id is string)
-        && request.resource.data.date is string;
-      allow delete: if true;
-    }
     match /{document=**} {
       allow read, write: if false;
     }

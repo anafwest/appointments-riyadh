@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm_public_access:
-        description: 'أوافق على نشر القواعد العامة بلا انتهاء للمستند appointments/main'
+        description: 'أوافق على نشر القواعد العامة بلا انتهاء لمسارات appointments/main و appointments_items'
         required: true
         default: false
         type: boolean

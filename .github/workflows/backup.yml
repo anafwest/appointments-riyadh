@@ -1,0 +1,31 @@
+name: نسخ احتياطي يومي — Firestore
+
+on:
+  schedule:
+    - cron: '0 21 * * *'   # 00:00 بتوقيت الرياض يوميًا
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: نسخ احتياطي إلى مجموعة backups الخاصة (غير قابلة للقراءة العامة)
+        env:
+          SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$SA_JSON" ]; then
+            echo "::error::FIREBASE_SERVICE_ACCOUNT غير موجود في Actions Secrets."
+            exit 1
+          fi
+          umask 077
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
+          printf '%s' "$SA_JSON" > "$GOOGLE_APPLICATION_CREDENTIALS"
+          gcloud auth activate-service-account --key-file="$GOOGLE_APPLICATION_CREDENTIALS" --quiet
+          python3 monitor/backup.py
+          rm -f "$GOOGLE_APPLICATION_CREDENTIALS"

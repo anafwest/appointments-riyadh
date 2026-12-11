@@ -119,6 +119,14 @@ else
   skip "فحص التوكن (لم يُضبط GH_MONITOR_TOKEN)"
 fi
 
+# ---------- 6) مجموعة مستندات المواعيد appointments_items ----------
+code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "https://firestore.googleapis.com/v1/projects/anafwest-appointments/databases/%28default%29/documents/appointments_items?pageSize=1" 2>/dev/null) || code=000
+if [ "$code" = "200" ]; then
+  pass "مجموعة appointments_items قابلة للقراءة (HTTP 200)"
+else
+  fail "مجموعة appointments_items — HTTP $code"
+fi
+
 # ---------- الملخّص ----------
 if [ "$FAILS" -eq 0 ]; then
   echo "RESULT:PASS — لا توجد أخطاء ($(date '+%F %T'))"

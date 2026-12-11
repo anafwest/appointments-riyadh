@@ -1,16 +1,18 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Staff gate (2026-12-11): only the five employee accounts below. Usernames on
-    // screen stay M1-M5; Firebase Auth holds the passwords, never this database.
+    // Staff gate (2026-12-12): authorization binds to admin-provisioned, immutable
+    // Firebase Auth UIDs — never to emails, which any client can register or claim.
+    // The five placeholders below are replaced with the real UIDs when the accounts
+    // are provisioned; the owner then publishes the final text.
     function isStaff() {
       return request.auth != null
-        && request.auth.token.email in [
-          'm1@anafwest-appointments.local',
-          'm2@anafwest-appointments.local',
-          'm3@anafwest-appointments.local',
-          'm4@anafwest-appointments.local',
-          'm5@anafwest-appointments.local'
+        && request.auth.uid in [
+          'STAFF_UID_M1',
+          'STAFF_UID_M2',
+          'STAFF_UID_M3',
+          'STAFF_UID_M4',
+          'STAFF_UID_M5'
         ];
     }
     // Settings document (users/roles/departments/meta/wa/rev). Staff only.

@@ -8,9 +8,12 @@ const path = require('node:path');
 const root = path.join(__dirname, '../..');
 const rules = fs.readFileSync(path.join(root, 'firestore.rules'), 'utf8');
 const code = rules.replace(/\/\/[^\n]*/g, '');
-test('staff gate: exactly the five employee emails, no public if-true anywhere', () => {
+test('staff gate binds to five admin-provisioned UIDs, never emails, no public if-true', () => {
     assert.match(code, /function isStaff\(\)/);
-    for (const m of ['m1', 'm2', 'm3', 'm4', 'm5']) assert.ok(code.includes(`'${m}@anafwest-appointments.local'`), m);
+    assert.match(code, /request\.auth\.uid in \[/);
+    for (const m of ['M1', 'M2', 'M3', 'M4', 'M5']) assert.ok(code.includes(`'STAFF_UID_${m}'`), m);
+    const gate = code.slice(code.indexOf('function isStaff'), code.indexOf('match /appointments/main'));
+    assert.doesNotMatch(gate, /email/);
     assert.doesNotMatch(code, /if true/);
 });
 test('appointments/main is staff-only and keeps the writer envelope and no-delete posture', () => {
